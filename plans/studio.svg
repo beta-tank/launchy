@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1120" height="740" viewBox="0 0 1120 740" role="img" aria-labelledby="title description">
+  <title id="title">Launchy — Live stream</title>
+  <desc id="description">Dark studio concept. Five launch steps, with Stream chat excluded once. Launch and Shutdown are independent commands.</desc>
+  <style>
+    text {font-size:15px; font-family:"Segoe UI", "DejaVu Sans", sans-serif; fill: #f0f5fa}
+    .muted {fill:#aab8c9;font-size:13px}
+    .label {font-size:13px;font-weight:bold}
+    .heading {font-weight:bold;font-size:24px}
+    .mint {fill:#55e2bd}
+    .num {font-size:14px;font-family:"DejaVu Sans Mono",monospace;fill:#aab8c9}
+    .line {stroke:#303b49;fill:none}
+    .icon {fill:none;stroke:#c0ccda;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+  </style>
+  <defs>
+    <g id="dots" fill="#aab8c9"><circle r="1.7" cx="-6"/><circle r="1.7"/><circle r="1.7" cx="6"/></g>
+    <g id="row">
+      <path d="M288 36H1080" class="line"/>
+      <text x="938" y="5" class="muted">Skip once</text>
+      <use xlink:href="#dots" x="1058"/>
+    </g>
+    <g id="plus" class="icon"><path d="M-6 0H6M0 -6V6"/></g>
+    <g id="profile" class="icon"><path d="M0 -8L10 -3 0 2 -10 -3ZM-10 2L0 7 10 2"/></g>
+  </defs>
+  <rect width="1120" height="740" fill="#11151c"/>
+  <path fill="#161c25" d="M0 0H248V740H0Z"/>
+  <path d="M248 0V740" class="line"/>
+  <g transform="translate(24 27)">
+    <path d="M0 12L9 3 18 12M0 21L9 12 18 21" fill="none" stroke="#55e2bd" stroke-width="4" stroke-linejoin="round"/>
+    <text x="33" y="19" style="font-size:20px;font-weight:bold">Launchy</text>
+  </g>
+  <text x="24" y="107" class="muted" letter-spacing="1.6">PROFILES</text>
+  <use xlink:href="#plus" x="212" y="102"/>
+  <rect x="14" y="126" width="220" height="46" rx="8" fill="#1e3838"/>
+  <path d="M15 139V159" stroke="#55e2bd" stroke-width="3" stroke-linecap="round"/>
+  <g transform="translate(38 149)" fill="none" stroke="#55e2bd" stroke-width="1.8" stroke-linecap="round">
+    <circle r="2" fill="#55e2bd"/>
+    <path d="M-5 -5Q-10 0 -5 5M5 -5Q10 0 5 5M-8 -8Q-16 0 -8 8M8 -8Q16 0 8 8"/>
+  </g>
+  <text x="62" y="154" class="mint">Live stream</text>
+  <use xlink:href="#dots" x="212" y="149"/>
+  <use xlink:href="#profile" x="38" y="199"/>
+  <text x="62" y="204">Focus</text>
+  <use xlink:href="#profile" x="38" y="249"/>
+  <text x="62" y="254">Podcast</text>
+  <path d="M24 662H224" class="line"/>
+  <g class="icon" transform="translate(37 698)"><path d="M-6 -9A11 11 0 1 0 9 6A12 12 0 0 1 -6 -9Z"/></g>
+  <text x="62" y="703">Dark theme</text>
+  <path d="M206 696l5 5 5 -5" class="icon"/>
+  <text x="288" y="67" class="heading">Live stream</text>
+  <text x="289" y="95" class="muted">Continue on error</text>
+  <path d="M420 88l4 4 4 -4" class="icon"/>
+  <rect x="752" y="40" width="148" height="46" rx="8" fill="#55e2bd"/>
+  <path d="M780 55L793 63 780 71Z" fill="#09251f"/>
+  <text x="806" y="68" style="fill:#09251f;font-weight:bold">Launch</text>
+  <text x="826" y="107" text-anchor="middle" class="muted">Skipping 1 step</text>
+  <rect x="912" y="40" width="168" height="46" rx="8" fill="#1b222d" stroke="#65758b"/>
+  <rect x="937" y="57" width="12" height="12" rx="2" fill="#c0ccda"/>
+  <text x="961" y="68" style="font-weight:bold">Shutdown</text>
+  <path d="M288 138H1080" class="line"/>
+  <text x="288" y="195" style="font-weight:bold;font-size:17px">Steps</text>
+  <rect x="365" y="170" width="255" height="39" rx="8" fill="#1b222d"/>
+  <rect x="368" y="173" width="115" height="33" rx="6" fill="#344153"/>
+  <text x="385" y="194" class="label">Launch</text><text x="457" y="194" class="muted">5</text>
+  <text x="499" y="194" class="muted">Shutdown</text><text x="592" y="194" class="muted">4</text>
+  <use xlink:href="#plus" x="985" y="189"/>
+  <text x="1003" y="194" style="font-size:14px">Add step</text>
+  <g transform="translate(0 273)">
+    <use xlink:href="#row"/>
+    <text class="num" x="290" y="5">01</text>
+    <path class="icon" d="M341 7V0a10 10 0 0 1 20 0V7M341 0h5v9h-3q-2 0 -2 -2ZM361 0h-5v9h3q2 0 2 -2Z"/>
+    <text x="387" y="-4">Set playback device</text><text class="muted" x="387" y="17">Studio headphones</text>
+  </g>
+  <g transform="translate(0 345)">
+    <use xlink:href="#row"/>
+    <text class="num" x="290" y="5">02</text>
+    <g class="icon"><rect x="347" y="-11" width="8" height="14" rx="4"/><path d="M343 -1a8 8 0 0 0 16 0M351 7v4m-4 0h8"/></g>
+    <text x="387" y="-4">Set recording device</text><text class="muted" x="387" y="17">USB Mic</text>
+  </g>
+  <g transform="translate(0 417)">
+    <use xlink:href="#row"/>
+    <text class="num" x="290" y="5">03</text>
+    <g class="icon"><rect x="341" y="-8" width="20" height="16" rx="3"/><path d="M341 -3h20"/></g>
+    <text x="387" y="-4">Open OBS Studio</text><text class="muted" x="387" y="17">Wait for window · 30 s timeout</text>
+  </g>
+  <g transform="translate(0 489)">
+    <use xlink:href="#row"/>
+    <text class="num" x="290" y="5">04</text>
+    <g class="icon"><circle cx="351" r="10"/><path d="M351 -6v6l4 3"/></g>
+    <text x="387" y="-4">Wait</text><text class="muted" x="387" y="17">2 seconds</text>
+  </g>
+  <g transform="translate(0 561)">
+    <text class="num" x="290" y="5">05</text>
+    <path class="icon" d="M343 -8h16q2 0 2 2V4q0 2 -2 2h-11l-7 5V-6q0 -2 2 -2Z"/>
+    <text x="387" y="-4" style="fill:#aab8c9">Open Stream chat</text>
+    <text x="387" y="17" class="muted" style="fill:#edc279">Skipping once</text>
+    <text x="938" y="5" class="muted" style="fill:#f0f5fa">Include</text>
+    <use xlink:href="#dots" x="1058"/>
+    <path d="M288 36H1080" class="line"/>
+  </g>
+  <path d="M248 662H1120" class="line"/>
+  <circle cx="299" cy="701" r="9" stroke="#55e2bd" stroke-width="1.6" fill="none"/>
+  <path d="M295 701l3 3 5 -6" fill="none" stroke="#55e2bd" stroke-width="1.6"/>
+  <text x="322" y="706" class="muted">Last run · Launch completed · 5 of 5 steps</text>
+  <text x="1026" y="706" class="muted">Details</text>
+</svg>
