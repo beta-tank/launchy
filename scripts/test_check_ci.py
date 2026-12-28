@@ -3,16 +3,11 @@ import io
 import unittest
 from unittest.mock import Mock
 
-from check_ci import COMMON_TESTS, WINDOWS_TESTS, check
+from check_ci import LINUX_TESTS, WINDOWS_LIBTEST, WINDOWS_PROBES, check
 
 
-RUN_TESTS = (
-    "checks_inputs_before_events_ports_or_platform_error",
-    "saving_during_execution_updates_the_next_run_only",
-)
 A3 = "audio::com::windows_tests::a3_hardware_switch_repeat_unplug_and_explicit_shutdown"
-MARKERS = ("P2 window probe passed", "P2 EXE paths passed: Unicode, junction, long",
-           "K2 and P2 passed", "P3 passed")
+MARKERS = tuple(marker for markers in WINDOWS_PROBES.values() for marker in markers)
 
 
 def summary(passed, *, failed=0, ignored=0, filtered=0):
@@ -21,16 +16,13 @@ def summary(passed, *, failed=0, ignored=0, filtered=0):
             f"0 measured; {filtered} filtered out; finished in 0.00s")
 
 
-def windows_log(*, run_tests=RUN_TESTS, skip=A3, markers=MARKERS):
-    passed = [name for name in COMMON_TESTS + WINDOWS_TESTS if name not in RUN_TESTS]
-    return "\n".join([
-        *(f"test {name} ... ok" for name in passed),
-        f"test {skip} ... ignored, hardware",
-        summary(len(passed), ignored=1),
-        *(f"test {name} ... ok" for name in run_tests),
-        summary(len(run_tests)) if run_tests else "",
-        *markers,
-    ])
+def windows_log(*, markers=MARKERS):
+    lines = []
+    for passed, skipped, filtered in WINDOWS_LIBTEST.values():
+        lines.extend(f"test {name} ... ok" for name in passed)
+        lines.extend(f"test {name} ... ignored, hardware" for name in skipped)
+        lines.append(summary(len(passed), ignored=len(skipped), filtered=filtered))
+    return "\n".join([*lines, *markers])
 
 
 class CheckCiTests(unittest.TestCase):
@@ -39,9 +31,9 @@ class CheckCiTests(unittest.TestCase):
             check(log, windows=True, frames=None)
 
     def test_substitute_tests_do_not_hide_missing_required_target(self):
-        log = windows_log(run_tests=())
-        log += "\ntest unrelated_one ... ok\ntest unrelated_two ... ok\n" + summary(2)
-        with self.assertRaisesRegex(ValueError, RUN_TESTS[0]):
+        first, second = WINDOWS_LIBTEST["run"][0]
+        log = windows_log().replace(first, "unrelated_one").replace(second, "unrelated_two")
+        with self.assertRaisesRegex(ValueError, first):
             self.check_windows(log)
 
     def test_filtering_words_in_an_unrelated_diagnostic_are_allowed(self):
@@ -54,6 +46,7 @@ class CheckCiTests(unittest.TestCase):
             summary(0, filtered=1),
             summary(0, failed=1),
             summary(0, ignored=1),
+            summary(0).replace("0 measured", "1 measured"),
             "test result: ok. 0 passed; 0 failed; 0 ignored;",
         ):
             with self.subTest(bad_summary=bad_summary), self.assertRaises(ValueError):
@@ -61,11 +54,18 @@ class CheckCiTests(unittest.TestCase):
 
     def test_missing_suite_summary_is_rejected(self):
         with self.assertRaises(ValueError):
-            self.check_windows(windows_log().replace(summary(2), ""))
+            self.check_windows(windows_log().replace(summary(2), "", 1))
+
+    def test_windows_filter_counts_must_be_exact(self):
+        for old, new in ((17, 16), (4, 0)):
+            with self.subTest(old=old, new=new), self.assertRaisesRegex(
+                ValueError, "Unexpected Windows libtest summaries"
+            ):
+                self.check_windows(windows_log().replace(f"{old} filtered out", f"{new} filtered out"))
 
     def test_only_the_exact_hardware_test_can_be_ignored(self):
         with self.assertRaises(ValueError):
-            self.check_windows(windows_log(skip="unrelated_a3_hardware_placeholder"))
+            self.check_windows(windows_log().replace(A3, "unrelated_a3_hardware_placeholder"))
 
     def test_windows_markers_are_required(self):
         for marker in MARKERS:
@@ -74,7 +74,9 @@ class CheckCiTests(unittest.TestCase):
                 self.check_windows(log)
 
     def test_windows_cases_cannot_be_replaced_by_similarly_named_tests(self):
-        for name in WINDOWS_TESTS:
+        names = (*WINDOWS_LIBTEST["launchy_windows"][0], *WINDOWS_LIBTEST["interaction"][0],
+                 "s2_long_directory_and_locked_destination")
+        for name in names:
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                 self.check_windows(windows_log().replace(name, name + "_standin"))
 
@@ -96,10 +98,12 @@ class CheckCiTests(unittest.TestCase):
         ]
         for frame, name in zip(frames.glob.return_value, names):
             frame.name = name
-        passed = COMMON_TESTS + ("v1_studio_screens",)
+        passed = LINUX_TESTS
         log = "\n".join([*(f"test {name} ... ok" for name in passed), summary(len(passed))])
         with contextlib.redirect_stdout(io.StringIO()):
             check(log, windows=False, frames=frames)
+        with self.assertRaisesRegex(ValueError, "Failed or filtered"):
+            check(log.replace("0 filtered out", "1 filtered out"), windows=False, frames=frames)
         with self.assertRaisesRegex(ValueError, "v1_studio_screens"):
             check(log.replace("v1_studio_screens", "another_case"), windows=False, frames=frames)
         frames.glob.return_value[0].stat.return_value.st_size = 0

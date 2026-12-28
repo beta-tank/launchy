@@ -1,45 +1,55 @@
 # Состояние исполнения Launchy Preview
 
-Чекпоинт 28.12.2026: ветка `agent/launchy-preview`, база исправления `f39201b7b4e9b6212ecf549ac6c152bddd0f07b0`. Владелец отправил изменения сигналов готовности helper. Пользовательский untracked `opencode.json` не относится к реализации.
+Чекпоинт 28.12.2026: ветка `agent/launchy-preview`. **Preview ready на `7f2d3bd8f5d403e7505afc46583b9881e269816d`**. [Проверенный артефакт](https://github.com/beta-tank/launchy/actions/runs/52281943052/artifacts/18044863998). Локальная миграция CI на кросс-сборку пока ожидает нового прогона. Пользовательский untracked `opencode.json` не относится к реализации.
 
 | Этап | Локально | Windows CI | Доказательства / остаток |
 |---|---|---|---|
 | 00 | PASS | PASS | MCP: `beta-tank`, ветка, workflow, задания, логи и скачивание артефакта подтверждены |
-| 01 | PASS | PENDING | fmt, Linux/MSVC Clippy и L/G/V прошли; нативная линковка и ZIP ожидают W |
+| 01 | PASS | PASS | fmt, Linux/MSVC Clippy, L/G/V, нативная линковка и ZIP прошли на `7f2d3bd` |
 | 02 | PASS | PASS | A1 8/8, A2 на Windows Server 2025 без записи; A3 `SKIP: hardware` |
 | 03 | PASS | PASS | Core 10/10, C1–C4 и независимое ревью Shutdown |
 | 04 | PASS | PASS | Store 12/12 локально и 13/13 на Windows, включая S2; CLI 7/7 |
-| 05 | PASS | BLOCKED | P1, Win32 paths, P2 window probe, короткий K2 и P3 прошли. На длинном пути helper завершился с кодом 1653 |
+| 05 | PASS | PASS | P1, Win32 paths, P2 window probe, K2 с Unicode, junction и длинным путём, P3, K2 из ZIP |
 | 06 | PASS | PASS | V1 1/1 на Linux, 44 PNG обеих тем; Windows GUI-тесты прошли, внешний вид на Windows 11 не проверен |
 | 07 | PASS | PASS | G 11/11, включая U1–U4 и E1 с CLI `show` на обеих ОС |
-| 08 | BLOCKED | BLOCKED | [Прогон №3](https://github.com/beta-tank/launchy/actions/runs/52277524739): Linux PASS, Windows FAIL, до release и ZIP не дошёл |
+| 08 | PASS | PASS | [Прогон №4](https://github.com/beta-tank/launchy/actions/runs/52281943052): Linux, Windows и Preview PASS; SHA-256 сверена |
 
 `TODO` → `IN PROGRESS` → `PASS` либо `BLOCKED` с причиной. `PENDING` — ждём внешний результат. `SKIP` — только для условной проверки с объяснением; не засчитывать как PASS. Допустимо подтвердить несколько этапов одним прогоном CI на содержащей их ревизии.
 
-**Следующий шаг:** владельцу закоммитить и отправить локальное исправление на `agent/launchy-preview`. Проверить новый SHA через Actions MCP, сверить W и ZIP. [Промпт для продолжения](RESUME.md).
+**Следующий шаг:** владельцу отправить изменения на `agent/launchy-preview`. Проверить через Actions MCP новый SHA, время Windows, W и соответствие раннего ZIP проверенному. [Промпт для продолжения](RESUME.md).
 
 **Разрешения на запись в GitHub:** владелец разрешил создать локальную ветку `agent/launchy-preview`, push делает сам по готовности. Внешних записей нет.
 
-Для четвёртого прогона с `f39201b` владелец может отправить пять изменённых файлов:
+Для следующего прогона с `7f2d3bd` (включая 16 DXBC и лицензию):
 
 ```sh
-git diff --check
-git commit -m "Run Linux and Windows in parallel and isolate the long-path helper window" -- \
-  .github/workflows/ci.yml \
-  crates/launchy-cli/tests/windows_e2e.rs crates/launchy-windows/tests/helper/mod.rs \
-  plans/RESUME.md plans/STATUS.md
+git add -- .github/workflows/ci.yml Cargo.lock README.md \
+  crates/launchy-cli/tests/cli.rs crates/launchy-cli/tests/windows_e2e.rs \
+  crates/launchy-ui/Cargo.toml crates/launchy-ui/tests/interaction.rs \
+  scripts/build-windows.sh scripts/gpui-shaders scripts/package.py scripts/package.ps1 \
+  scripts/test_package.py scripts/check_ci.py scripts/test_check_ci.py \
+  scripts/windows_tests.py scripts/test_windows_tests.py \
+  plans/08-preview.md plans/TESTS.md plans/RESUME.md plans/STATUS.md
+git diff --cached --check
+git commit -m "Cross-build Windows ZIP and native tests on Linux and support local WSL builds"
 git push origin agent/launchy-preview
 ```
 
-**Активные поручения:** нет. Исправление проверено локально и готово к отправке владельцем. **Preview Blocked** до нативных проверок и сверки артефакта.
+**Активные поручения:** нет. Нативные проверки новой схемы CI — PENDING.
 
 ## Передача в новую сессию
 
-1. **Проверить отправку владельцем.** Сверить локальный и удалённый HEAD и `actions_list` по `agent/launchy-preview`. Нужен SHA с исправлением поверх `f39201b`. Старые прогоны не перезапускать. После push Linux и Windows должны стартовать независимо. `preview` ждёт успеха обеих ОС, забирает `windows-build-<SHA>-<attempt>` по ID, повторно проверяет журнал W, затем собирает и проверяет ZIP. Сверить SHA во всех трёх заданиях.
-2. **Проверить новые тесты.** В W ожидаются минимум 62 успешных libtest (включая три `process::win32::tests`), один ignored A3 и четыре обязательных маркера из `scripts/check_ci.py`. В K2 обычного и распакованного CLI проверить `P2 EXE paths passed: Unicode, junction, long`: для каждого пути helper сравнивает `current_exe()` и аргументы с результатом запуска через Rust `Command` с каноническим путём.
-3. **Подтвердить нативный результат.** Если снова будет 1653, проверить `.phase`, `.ready`, `.started`, `.error` и код выхода. Не считать `Done` проверкой стабильности приложения. На Windows обязательны A2 (оба направления и активация policy без записи), P2/P3, K2, Windows S2, E1, сборка обоих release EXE и K2 из распакованного CLI. Скачать `preview-<SHA>` через MCP и сверить комплект и SHA-256 ZIP с `.sha256` и `report.txt`. A3 остаётся `SKIP: hardware`, реальное переключение звука в CI запрещено. Интерактивные фокус, DPI, системный диалог и внешний вид Windows 11 остаются условными.
+1. **Сверить push владельца.** Сравнить HEAD, удалённую ветку и `actions_list` по `agent/launchy-preview`. Нужен новый SHA поверх `7f2d3bd`. Не перезапускать старый SHA. `build`, `windows-tests` и `linux` стартуют независимо на Ubuntu. После `build` доступен `windows-x64-unverified-<SHA>-<attempt>` с ZIP и `.sha256`. `windows` получает ранний архив и готовые тесты по ID. Сравнить его длительность с 25:21 в прогоне №4.
+2. **Сверить W.** В логе 23 успешных libtest, один ignored A3 и четыре маркера `scripts/check_ci.py`. По [TESTS](TESTS.md) 17 переносимых A1/P1 и четыре UI-теста отфильтрованы в двух EXE; 58 проверок Linux обязательны. На Windows проверить A2 без записи, три Win32 paths, S2/S3, CLI, E1, P2/P3 и K2. Для обычного и распакованного CLI нужен `P2 EXE paths passed: Unicode, junction, long`, для ZIP ещё и `Packaged K2 passed: …`.
+3. **Проверить артефакты.** `preview` на Ubuntu ждёт обе ОС. Сверить SHA всех заданий, скачать ранний и итоговый `preview-<SHA>-<attempt>` через MCP. Проверить побайтовое совпадение ZIP, комплект, SHA-256 с `.sha256` и `report.txt`. A3 остаётся `SKIP: hardware`; интерактивные фокус, DPI, системный диалог, запуск GUI и внешний вид Windows 11 не проверены.
 
 ## Журнал
+
+28.12.2026 · Ревью CI: для автоматической установки закреплены xwin 0.10.0, SDK 10.0.26100 и CRT 14.44.17.14. На Windows лимит в пять минут на каждый из двух этапов проверок, при сбое сохраняются журналы. Артефакты имеют суффикс попытки. В `workflow_dispatch` добавлен `build_only`: по умолчанию выключен, при включении остаётся единственное задание Ubuntu с ранним ZIP. Проверены граф обоих режимов и выборка 23 имён из журнала №4; это сверка состава, новый W ещё не выполнялся.
+
+28.12.2026 · Локально поверх `7f2d3bd`: по просьбе владельца сборка приложения, тестовых EXE и MSVC Clippy перенесены на Ubuntu. Владелец подтвердил условия Microsoft для xwin в CI. `./scripts/build-windows.sh` собирает текущие исходники в WSL, `--tests` готовит отдельный набор. Проверены готовый `/opt/windows-sdk` и чистый SDK xwin, оба release EXE, архив и ресурсы. 16 DXBC сверены побайтово с исходным [Windows-артефактом](https://github.com/beta-tank/launchy/actions/runs/52281943052/artifacts/18045278468). В тестовом комплекте 10 x64 EXE, у E1 107 встроенных SVG. `pro` подготовил нативную выборку, другой `pro` проверил передачу ZIP. Для E1 ведущий заменил несовместимую настройку debug assertions на `rust-embed/debug-embed` только в Windows dev-dependencies. Linux 58/58, 44 PNG, Python 31/31, fmt, Clippy Linux с/без `visual-tests` и MSVC, ShellCheck, actionlint, синтаксис PowerShell и локальная фикстура проверки ZIP прошли. Запуск Windows EXE ожидает CI.
+
+28.12.2026 · [Push №4](https://github.com/beta-tank/launchy/actions/runs/52281943052), `7f2d3bd8f5d403e7505afc46583b9881e269816d`. Linux Ubuntu 24.04.5: 58/58, Python 21/21. Windows Server 2025 Datacenter 10.0.26100: 62 passed, 0 failed, 1 ignored A3, 0 filtered; A2, S2, E1, P2/P3 и K2, включая длинный путь, прошли. Сверены логи и SHA. В ZIP пять файлов, CLI и GUI совпали с release EXE, проверены 107 иконок и 16 DXBC, заявлен `VCRUNTIME140.dll`. В отчёте успешный K2 из распакованного CLI. SHA-256 ZIP `88E65B7D212340572E7866CE6496648F245C3B15CF76C65303A363A337FD176E` совпал с `.sha256` и `report.txt`. Windows job 25:21, включая release 14:11, Clippy 4:24, сборку и запуск тестов 5:05. Дополнительно упаковка выполнялась на втором Windows runner.
 
 28.12.2026 · Ведущий, `f39201b` с локальными изменениями: fmt, MSVC check CLI/Windows, Clippy workspace `--all-targets -- -D warnings` Linux с/без `visual-tests` и MSVC, `cargo test --locked --workspace --no-fail-fast --features visual-tests` Linux 58/58, `check_ci.check` с 44 PNG, Python unittest 21/21, actionlint, синтаксис PowerShell и `git diff --check` прошли. Проверены граф зависимостей workflow, локальная выборка 19 входов упаковки и их распаковка с сохранением структуры. Повторена PowerShell-фикстура на Linux (успех и четыре ожидаемых отказа). Реальная передача данных между заданиями и проверка окна требуют CI.
 

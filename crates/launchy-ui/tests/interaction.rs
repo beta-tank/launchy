@@ -250,6 +250,13 @@ fn status(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, expected: 
 
 #[gpui_kit::test]
 fn e1_live_stream_created_in_ui_matches_cli_and_engine_after_reopen(cx: &mut TestAppContext) {
+    #[cfg(windows)]
+    {
+        // The GPUI test context has no production asset source. Exercise the
+        // bundle separately so this EXE can verify it after relocation.
+        let icon = gpui_kit::assets::Assets::get("icons/plus.svg").expect("New profile icon");
+        assert!(icon.data.starts_with(b"<svg"));
+    }
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path().join("Launchy"));
     let fake = Fake::default();
@@ -347,17 +354,23 @@ fn e1_live_stream_created_in_ui_matches_cli_and_engine_after_reopen(cx: &mut Tes
         cx.update_window(window, |_, _, _| ()).is_err(),
         "first UI must be closed"
     );
-    let desktop = std::path::Path::new(env!("CARGO_BIN_EXE_launchy-desktop"));
-    let cli = desktop.with_file_name(format!("launchy{}", std::env::consts::EXE_SUFFIX));
-    if !cli.exists() {
-        assert!(
-            Command::new(env!("CARGO"))
-                .args(["build", "--locked", "-p", "launchy-cli"])
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    let cli = std::env::var_os("LAUNCHY_TEST_CLI").map_or_else(
+        || {
+            let desktop = std::path::Path::new(env!("CARGO_BIN_EXE_launchy-desktop"));
+            let cli = desktop.with_file_name(format!("launchy{}", std::env::consts::EXE_SUFFIX));
+            if !cli.exists() {
+                assert!(
+                    Command::new(env!("CARGO"))
+                        .args(["build", "--locked", "-p", "launchy-cli"])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            cli
+        },
+        std::path::PathBuf::from,
+    );
     let output = Command::new(cli)
         .env("LOCALAPPDATA", dir.path())
         .arg("show")

@@ -33,8 +33,10 @@ fn k2() {
         time::{Duration, Instant},
     };
     let packaged = std::env::var_os("LAUNCHY_PACKAGED_CLI");
+    let test_cli = std::env::var_os("LAUNCHY_TEST_CLI");
     let cli = packaged
         .as_deref()
+        .or(test_cli.as_deref())
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_launchy").as_ref());
     assert!(Path::new(cli).is_absolute() && Path::new(cli).is_file());
     let root = tempfile::tempdir().unwrap();

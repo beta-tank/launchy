@@ -4075,6 +4075,7 @@ dependencies = [
  "launchy-core",
  "launchy-store",
  "launchy-windows",
+ "rust-embed",
  "tempfile",
 ]
 

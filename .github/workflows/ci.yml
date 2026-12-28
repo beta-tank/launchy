@@ -4,19 +4,27 @@ on:
   push:
     branches: [dev, agent/launchy-preview]
   workflow_dispatch:
+    inputs:
+      build_only:
+        description: Build the unverified Windows ZIP only (skip tests and Preview)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: launchy-${{ github.ref }}
+  group: launchy-${{ github.ref }}-${{ inputs.build_only && 'build' || 'full' }}
   cancel-in-progress: true
 env:
   CARGO_BUILD_JOBS: 4
   CARGO_INCREMENTAL: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  linux:
+  build:
+    name: Build Windows x64 ZIP (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 110
+    outputs:
+      archive-id: ${{ steps.archive.outputs.artifact-id }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,7 +34,53 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/registry
-          key: ${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-v3
+          key: ${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-v4
+      - &rust
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
+      - &cross
+        name: Prepare Linux host for MSVC
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang llvm lld
+      - name: Cross-compile and package the application
+        env: &sdk
+          XWIN_ACCEPT_LICENSE: 'true'
+        run: ./scripts/build-windows.sh
+      - id: archive
+        uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-unverified-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+  windows-tests:
+    name: Compile Windows tests and run MSVC Clippy (Linux)
+    if: ${{ !inputs.build_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    outputs:
+      tests-id: ${{ steps.tests.outputs.artifact-id }}
+    steps:
+      - *checkout
+      - *registry
+      - *rust
+      - *cross
+      - run: ./scripts/build-windows.sh --tests
+        env: *sdk
+      - id: tests
+        uses: *upload
+        with:
+          name: windows-tests-${{ github.sha }}-${{ github.run_attempt }}
+          path: target/windows-tests/*
+          if-no-files-found: error
+  linux:
+    if: ${{ !inputs.build_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - *checkout
+      - *registry
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential clang lld cmake pkg-config \
@@ -34,8 +88,7 @@ jobs:
             libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libwayland-dev \
             libasound2-dev fontconfig fonts-dejavu-core libvulkan1 mesa-vulkan-drivers vulkan-tools
           echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
-      - &rust
-        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
+      - *rust
       - run: python3 -B -m unittest discover -s scripts
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --features visual-tests -- -D warnings
@@ -54,26 +107,31 @@ jobs:
           cargo test --locked -p launchy-ui --features visual-tests --test rendering | tee -a tests.log
           python3 scripts/check_ci.py linux
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: *upload
         with:
-          name: frames-${{ github.sha }}
+          name: frames-${{ github.sha }}-${{ github.run_attempt }}
           path: target/frames/*.png
           if-no-files-found: error
   windows:
+    needs: [build, windows-tests]
     runs-on: windows-2025
-    timeout-minutes: 110
+    timeout-minutes: 15
     outputs:
-      build-id: ${{ steps.build-files.outputs.artifact-id }}
+      report-id: ${{ steps.report.outputs.artifact-id }}
     defaults:
       run:
         shell: pwsh
     steps:
       - *checkout
-      - *registry
-      - *rust
-      - name: Check packaging prerequisites
-        run: python -c "import sys, tomllib; print(sys.version)"
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - &download-zip
+        uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.archive-id || 'missing' }}
+          path: dist
+      - uses: *download
+        with:
+          artifact-ids: ${{ needs.windows-tests.outputs.tests-id || 'missing' }}
+          path: target/windows-tests
       - name: Prepare Core Audio for the read-only A2 probe
         run: |
           foreach ($name in 'AudioEndpointBuilder', 'Audiosrv') {
@@ -82,48 +140,52 @@ jobs:
             if ($service.StartType -eq 'Disabled') { Set-Service $name -StartupType Manual }
             Start-Service $name
           }
-      - name: Run all Windows test targets
-        run: |
-          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-          cargo test --locked --workspace --no-fail-fast 2>&1 | Tee-Object -FilePath tests.log
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - run: python scripts/check_ci.py windows
-      - name: Build Windows release executables
-        run: |
-          $revision = git rev-parse HEAD
-          if ($LASTEXITCODE -or $revision -ne $env:GITHUB_SHA) { throw "Checkout mismatch" }
-          cargo build --locked --release -p launchy-cli -p launchy-ui
-      - name: Save Windows packaging inputs
-        id: build-files
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-build-${{ github.sha }}-${{ github.run_attempt }}
-          if-no-files-found: error
-          path: |
-            tests.log
-            target/release/launchy.exe
-            target/release/launchy-desktop.exe
-            target/release/build/gpui_renderer_d3d11/*/out/*.cso
-  preview:
-    needs: [linux, windows]
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *registry
-      - *rust
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          # An empty input would download every artifact from this run.
-          artifact-ids: ${{ needs.windows.outputs.build-id || 'missing' }}
-      - run: python scripts/check_ci.py windows
-      - name: Package and test the unpacked preview
-        shell: pwsh
+      - name: Run precompiled native Windows tests
+        timeout-minutes: 5
+        run: python -X utf8 -B scripts/windows_tests.py run
+      - name: Check runtime DLLs and exercise the unpacked ZIP
+        timeout-minutes: 5
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: ./scripts/package.ps1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: failure()
+        uses: *upload
         with:
-          name: preview-${{ github.sha }}
+          name: windows-logs-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            tests.log
+            packaged.log
+            dist/report.txt
+          if-no-files-found: ignore
+      - id: report
+        uses: *upload
+        with:
+          name: windows-report-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/report.txt
+          if-no-files-found: error
+  preview:
+    needs: [build, linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *download-zip
+      - uses: *download
+        with:
+          artifact-ids: ${{ needs.windows.outputs.report-id || 'missing' }}
+          path: dist
+      - name: Match the tested ZIP and revision
+        working-directory: dist
+        shell: bash
+        run: |
+          sha256sum --check --strict ./*.zip.sha256
+          hash=$(sha256sum ./*.zip | cut -d' ' -f1)
+          sed -i 's/\r$//' report.txt
+          grep -Fx "Checked out and packaged: $GITHUB_SHA" report.txt
+          grep -Fx "Unpacked CLI smoke and K2 passed. SHA256 ${hash^^}" report.txt
+          echo 'Linux L/G/V passed (see frames artifact); MSVC Clippy and native Windows tests passed.' >> report.txt
+      - uses: *upload
+        with:
+          name: preview-${{ github.sha }}-${{ github.run_attempt }}
           path: dist/*
           if-no-files-found: error
+          compression-level: 0

@@ -1,7 +1,14 @@
 use std::process::{Command, Stdio};
 
+fn cli() -> Command {
+    Command::new(
+        std::env::var_os("LAUNCHY_TEST_CLI")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_launchy").into()),
+    )
+}
+
 fn run(argument: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_launchy"))
+    cli()
         .env_remove("LOCALAPPDATA")
         .arg(argument)
         .stdin(Stdio::null())
@@ -21,7 +28,7 @@ fn documented_example_identifies_targets_without_disclosing_paths_or_endpoint_id
         .strip_prefix("json")
         .unwrap();
     std::fs::write(root.join("config.json"), json).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_launchy"))
+    let output = cli()
         .env("LOCALAPPDATA", dir.path())
         .args(["show", "11111111-1111-4111-8111-111111111111"])
         .output()
@@ -81,7 +88,7 @@ fn commands_report_results_and_reject_invalid_input() {
     config.profiles.push(profile);
     store.save(&config).unwrap();
     let invoke = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_launchy"))
+        cli()
             .env("LOCALAPPDATA", dir.path())
             .args(args)
             .stdin(Stdio::null())

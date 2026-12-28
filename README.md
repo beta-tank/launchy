@@ -4,7 +4,7 @@ Launchy is a profile launcher for Windows 11 x64. A profile contains ordered Lau
 
 ## Get started
 
-1. Obtain the preview ZIP and its SHA-256 file from the CI artifacts. Verify the ZIP's hash before extracting it, for example with `Get-FileHash .\Launchy-0.1.0-preview.1-windows-x64.zip -Algorithm SHA256`, and compare it with the accompanying `.sha256` file.
+1. Download `preview-<commit>-<attempt>` from the GitHub Actions run for the tested ZIP, SHA-256 file and report. For early access, `windows-x64-unverified-<commit>-<attempt>` contains the same application ZIP as soon as the Linux build finishes. Tests may still be running or may have failed. Extract the artifact, then verify the application's ZIP with `Get-FileHash .\Launchy-*-windows-x64.zip -Algorithm SHA256` and compare it with the accompanying `.sha256` file.
 2. Extract the ZIP and open `launchy-desktop.exe` for the graphical interface. `launchy.exe` is the separate command-line client; it does not require the window to be open.
 3. Select **New profile**, enter a name, and save. Add Launch steps using **Add step**: choose an executable with **Browse…**, from running apps, or by entering its path. You can also add a wait or select playback and recording devices. Save your changes.
 4. Review the **Shutdown** steps before using either command. Adding an app to Launch creates an automatic close step; you can edit or remove it. Add explicit Shutdown audio devices if you want to change sound back. Select **Launch** to run the saved Launch list.
@@ -41,3 +41,21 @@ Audio steps select active devices by their Windows endpoint IDs. Refresh and res
 Manual testing on a dedicated interactive PC is optional and can change real apps and audio settings; see [docs/smoke-windows.md](docs/smoke-windows.md) in the source repository. Physical audio, interactive desktop behavior and native Windows 11 appearance must be reported separately from CI results. The hardware audio test and real-user focus, DPI and system-dialog checks are conditional, not assumed to have passed.
 
 After Preview, the backlog includes a system tray and recent profiles, confirmation on a real PC, and unresolved questions outside the Preview scope. There is no installer, forced process termination or automatic rollback in this preview.
+
+## Build options
+
+Once the workflow is on the repository's default branch, choose **Actions → Launchy Preview → Run workflow** and enable **Build the unverified Windows ZIP only** for a one-off build. This uses one Linux runner and skips tests and Preview publication. Pushes to the configured branches and pull requests run the full workflow.
+
+### Local build in WSL2
+
+Use x86-64 Ubuntu 24.04 or newer, [rustup](https://rustup.rs/) and a checkout in the Linux filesystem. From the repository root:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential clang llvm lld python3 curl ca-certificates
+./scripts/build-windows.sh
+```
+
+The script builds the current working tree, including uncommitted edits. It installs the pinned Rust toolchain and MSVC target through rustup. On first use, [xwin](https://github.com/Jake-Shadle/xwin) prompts for the [Microsoft license](https://go.microsoft.com/fwlink/?LinkId=2086102) and downloads the Windows SDK and CRT to the Linux user cache. To use an existing xwin `splat` directory, set `LAUNCHY_WINDOWS_SDK` to its absolute path without spaces. `/opt/windows-sdk` is detected automatically. The [precompiled GPUI shaders](scripts/gpui-shaders/README.md) are included in the repository.
+
+Find the ZIP and SHA-256 in `dist/` (`explorer.exe dist` from WSL). The unpackaged EXEs are in `target/x86_64-pc-windows-msvc/release/`. This command checks the archive and embedded resources; native Windows tests run separately in CI.

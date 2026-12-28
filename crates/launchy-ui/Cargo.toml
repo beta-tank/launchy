@@ -25,6 +25,10 @@ async-channel = "2"
 [target.'cfg(windows)'.dependencies]
 launchy-windows.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+# The relocated E1 executable has no access to the Linux build host's SVG files.
+rust-embed = { version = "8", features = ["debug-embed"] }
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
