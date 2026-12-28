@@ -1,0 +1,27 @@
+[package]
+name = "launchy-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "launchy"
+path = "src/main.rs"
+
+[dependencies]
+launchy-core.workspace = true
+launchy-store.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+launchy-windows.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows.workspace = true
+
+[[test]]
+name = "windows_e2e"
+harness = false

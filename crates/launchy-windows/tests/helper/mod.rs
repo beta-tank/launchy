@@ -1,0 +1,477 @@
+//! Test-only Win32 process. Include this module in a `harness = false` test and
+//! call `run_if_helper()` before running the test's own main.
+#![allow(dead_code)]
+
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Read},
+    mem,
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::{
+            ERROR_NO_MORE_FILES, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
+            WAIT_TIMEOUT, WPARAM,
+        },
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                TH32CS_SNAPPROCESS,
+            },
+            LibraryLoader::GetModuleHandleW,
+            Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+                QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+            },
+        },
+        UI::WindowsAndMessaging::*,
+    },
+    core::{BOOL, Error, PWSTR, w},
+};
+
+const EXE_NAME: &str = "launchy-helper.exe";
+const LIFETIME: Duration = Duration::from_secs(60);
+const POLL: Duration = Duration::from_millis(20);
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
+static REFUSE: AtomicBool = AtomicBool::new(false);
+static CLOSE_RECEIVED: AtomicBool = AtomicBool::new(false);
+static DESTROYED: AtomicBool = AtomicBool::new(false);
+
+/// The mode file is shared by instances of one copied executable. Configure it
+/// before starting instances; use another `Fixture` for a different mode.
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Normal,
+    Delayed,
+    Refuse,
+    NoWindow,
+}
+
+pub struct Fixture {
+    _dir: tempfile::TempDir,
+    pub exe: PathBuf,
+    image: PathBuf,
+}
+
+impl Fixture {
+    pub fn new(mode: Mode) -> io::Result<Self> {
+        let dir = tempfile::Builder::new().prefix("launchy окно-").tempdir()?;
+        let exe = dir.path().join(EXE_NAME);
+        fs::copy(std::env::current_exe()?, &exe)?;
+        let image = fs::canonicalize(&exe)?;
+        let value = match mode {
+            Mode::Normal => "normal",
+            Mode::Delayed => "delayed",
+            Mode::Refuse => "refuse",
+            Mode::NoWindow => "no-window",
+        };
+        fs::write(dir.path().join("mode"), value)?;
+        Ok(Self {
+            _dir: dir,
+            exe,
+            image,
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        self.exe.parent().expect("helper has a parent")
+    }
+
+    pub fn spawn(&self) -> io::Result<OwnedHelper> {
+        Ok(OwnedHelper(Command::new(&self.exe).spawn()?))
+    }
+
+    pub fn ready(&self, pid: u32) -> PathBuf {
+        self.dir().join(format!("{pid}.ready"))
+    }
+
+    pub fn started(&self, pid: u32) -> PathBuf {
+        self.dir().join(format!("{pid}.started"))
+    }
+
+    pub fn exited(&self, pid: u32) -> PathBuf {
+        self.dir().join(format!("{pid}.exited"))
+    }
+
+    pub fn close_received(&self, pid: u32) -> PathBuf {
+        self.dir().join(format!("{pid}.close-received"))
+    }
+
+    pub fn matches_image(&self, path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(EXE_NAME))
+            && fs::canonicalize(path).is_ok_and(|image| image == self.image)
+    }
+
+    pub fn processes(&self) -> io::Result<Vec<HelperProcess>> {
+        // SAFETY: Win32 returns a new snapshot handle. No process is modified.
+        let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
+            .map_err(io::Error::other)?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut processes = Vec::new();
+        // SAFETY: The snapshot is live and the output struct is initialized with its size.
+        let mut next = unsafe { Process32FirstW(raw(&snapshot), &mut entry) };
+        loop {
+            match next {
+                Ok(()) => {
+                    let name = entry.szExeFile.split(|&unit| unit == 0).next().unwrap();
+                    if OsString::from_wide(name).eq_ignore_ascii_case(EXE_NAME)
+                        && let Some(process) = self.open_process(entry.th32ProcessID)
+                    {
+                        processes.push(process);
+                    }
+                }
+                Err(error) if error.code() == ERROR_NO_MORE_FILES.to_hresult() => {
+                    return Ok(processes);
+                }
+                Err(error) => return Err(io::Error::other(error)),
+            }
+            // SAFETY: The same snapshot and output struct are valid for the next entry.
+            next = unsafe { Process32NextW(raw(&snapshot), &mut entry) };
+        }
+    }
+
+    fn open_process(&self, pid: u32) -> Option<HelperProcess> {
+        // SAFETY: Open a non-inheritable handle, then verify the image on that
+        // handle before using it. A PID from the snapshot can have been recycled.
+        let handle = owned(unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+                false,
+                pid,
+            )
+        })
+        .ok()?;
+        let mut image = vec![0; 32_768];
+        let mut len = image.len() as u32;
+        // SAFETY: The handle has query rights and the buffer is live and sized in UTF-16 units.
+        unsafe {
+            QueryFullProcessImageNameW(
+                raw(&handle),
+                PROCESS_NAME_WIN32,
+                PWSTR(image.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .ok()?;
+        let path = PathBuf::from(OsString::from_wide(&image[..len as usize]));
+        self.matches_image(&path)
+            .then_some(HelperProcess { pid, handle })
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // A failed CLI invocation may have started a helper before emitting its
+        // marker. Find it by the fixture's unique image, independently of Launchy.
+        if let Ok(processes) = self.processes() {
+            for process in &processes {
+                if process.exit_code().ok() == Some(None) {
+                    // SAFETY: This handle was verified against our private test image.
+                    let _ = unsafe { TerminateProcess(raw(&process.handle), 1) };
+                }
+            }
+            let deadline = Instant::now() + CLEANUP_TIMEOUT;
+            for process in &processes {
+                let timeout = deadline.saturating_duration_since(Instant::now());
+                let _ = process.wait(timeout.as_millis() as u32);
+            }
+        }
+    }
+}
+
+pub struct HelperProcess {
+    pub pid: u32,
+    handle: OwnedHandle,
+}
+
+impl HelperProcess {
+    pub fn exit_code(&self) -> io::Result<Option<u32>> {
+        if !self.wait(0)? {
+            return Ok(None);
+        }
+        let mut code = 0;
+        // SAFETY: The handle has query rights and points to the process just observed exiting.
+        unsafe { GetExitCodeProcess(raw(&self.handle), &mut code) }.map_err(io::Error::other)?;
+        Ok(Some(code))
+    }
+
+    fn wait(&self, millis: u32) -> io::Result<bool> {
+        // SAFETY: The handle owns a process object with synchronize rights.
+        match unsafe { WaitForSingleObject(raw(&self.handle), millis) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+fn owned(result: Result<HANDLE, Error>) -> Result<OwnedHandle, Error> {
+    // SAFETY: These Win32 calls return a newly owned handle on success.
+    result.map(|handle| unsafe { OwnedHandle::from_raw_handle(handle.0) })
+}
+
+fn raw(handle: &OwnedHandle) -> HANDLE {
+    HANDLE(handle.as_raw_handle())
+}
+
+/// Owns only a process started directly by this test. Drop is a last-resort
+/// cleanup; never use it for processes discovered by enumeration.
+pub struct OwnedHelper(pub Child);
+
+impl Drop for OwnedHelper {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None) | Err(_)) {
+            let _ = self.0.kill();
+            let _ = wait_for_child(&mut self.0, Instant::now() + CLEANUP_TIMEOUT);
+        }
+    }
+}
+
+pub fn bounded_output(command: &mut Command, timeout: Duration) -> io::Result<Output> {
+    let deadline = Instant::now() + timeout;
+    let mut child = OwnedHelper(
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?,
+    );
+    // Read both pipes concurrently so neither can block CLI exit. A descendant
+    // inheriting even one pipe must not make the test wait indefinitely for EOF.
+    let stdout = read_pipe(child.0.stdout.take().unwrap());
+    let stderr = read_pipe(child.0.stderr.take().unwrap());
+    let status = wait_for_child(&mut child.0, deadline)?;
+    let receive = |pipe: Receiver<io::Result<Vec<u8>>>, name| {
+        pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{name} pipe did not close"),
+                ),
+                mpsc::RecvTimeoutError::Disconnected => io::Error::other(error),
+            })?
+    };
+    Ok(Output {
+        status,
+        stdout: receive(stdout, "stdout")?,
+        stderr: receive(stderr, "stderr")?,
+    })
+}
+
+fn read_pipe(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>> {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let result = pipe.read_to_end(&mut output).map(|_| output);
+        let _ = send.send(result);
+    });
+    receive
+}
+
+fn wait_for_child(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("process {} did not exit", child.id()),
+            ));
+        }
+        thread::sleep(POLL.min(remaining));
+    }
+}
+
+pub fn wait_for_file(path: &Path, deadline: Instant) -> io::Result<()> {
+    while Instant::now() < deadline {
+        if path.is_file() {
+            return Ok(());
+        }
+        thread::sleep(POLL);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("waiting for {}", path.display()),
+    ))
+}
+
+/// Returns true only in the copied executable. No command-line arguments are
+/// needed, so the same executable can be started by the application under test.
+pub fn run_if_helper() -> bool {
+    let exe = std::env::current_exe().expect("helper executable path");
+    if !exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(EXE_NAME))
+    {
+        return false;
+    }
+    run_helper(&exe).expect("helper failed");
+    true
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CLOSE && REFUSE.load(Ordering::Relaxed) {
+        CLOSE_RECEIVED.store(true, Ordering::Relaxed);
+        return LRESULT(0);
+    }
+    if msg == WM_DESTROY {
+        DESTROYED.store(true, Ordering::Relaxed);
+    }
+    // SAFETY: Windows invokes this callback with the original window and
+    // message parameters; forwarding them is the documented default handler.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn run_helper(exe: &Path) -> io::Result<()> {
+    let dir = exe.parent().expect("helper has a parent");
+    let mode = fs::read_to_string(dir.join("mode"))?;
+    if !matches!(mode.as_str(), "normal" | "delayed" | "refuse" | "no-window") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid helper mode",
+        ));
+    }
+    REFUSE.store(mode == "refuse", Ordering::Relaxed);
+    let start = Instant::now();
+    let deadline = start + LIFETIME;
+    let pid = std::process::id();
+    println!("HELPER_STDOUT");
+    eprintln!("HELPER_STDERR");
+    fs::write(dir.join(format!("{pid}.started")), mode.as_bytes())?;
+    let mut window = None;
+    if mode != "no-window" {
+        if mode == "delayed" {
+            wait_for_file(&dir.join("show"), start + Duration::from_secs(15))?;
+        }
+        // SAFETY: The class name is static, the callback has the Win32 ABI,
+        // and the class structure lives through registration. This process owns
+        // the resulting window and pumps its messages on this same thread.
+        unsafe {
+            let instance = HINSTANCE(GetModuleHandleW(None).map_err(io::Error::other)?.0);
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(window_proc),
+                lpszClassName: w!("LaunchyTestHelperWindow"),
+                hInstance: instance,
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(io::Error::other("RegisterClassW failed"));
+            }
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("LaunchyTestHelperWindow"),
+                w!("Launchy test helper"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                0,
+                240,
+                120,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .map_err(io::Error::other)?;
+            window = Some(hwnd);
+        }
+    }
+    fs::write(dir.join(format!("{pid}.ready")), mode.as_bytes())?;
+    let mut close_reported = false;
+    while Instant::now() < deadline && !DESTROYED.load(Ordering::Relaxed) {
+        // SAFETY: MSG is initialized and only accessed on the owning GUI
+        // thread. PeekMessageW writes it before the message is dispatched.
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    DESTROYED.store(true, Ordering::Relaxed);
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if !close_reported && CLOSE_RECEIVED.load(Ordering::Relaxed) {
+            fs::write(dir.join(format!("{pid}.close-received")), b"WM_CLOSE")?;
+            close_reported = true;
+        }
+        thread::sleep(POLL);
+    }
+    if let Some(hwnd) = window.filter(|_| !DESTROYED.load(Ordering::Relaxed)) {
+        // SAFETY: This thread created the window and it has not been destroyed.
+        unsafe { DestroyWindow(hwnd) }.map_err(io::Error::other)?;
+    }
+    fs::write(dir.join(format!("{pid}.exited")), b"exiting")?;
+    Ok(())
+}
+
+struct Search {
+    pid: u32,
+    found: Option<HWND>,
+}
+
+unsafe extern "system" fn find_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: EnumWindows receives a pointer to a live Search for the duration
+    // of the synchronous call, and callbacks execute on the calling thread.
+    let search = unsafe { &mut *(lparam.0 as *mut Search) };
+    let mut pid = 0;
+    // SAFETY: hwnd comes from EnumWindows and pid points to writable storage.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    // SAFETY: hwnd is the handle supplied by EnumWindows.
+    if pid == search.pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        search.found = Some(hwnd);
+    }
+    BOOL(1)
+}
+
+/// Probe only: find a visible top-level window belonging to `pid` and post
+/// WM_CLOSE. The caller must retain and monitor its own child process handle.
+pub fn post_close(pid: u32) -> io::Result<bool> {
+    let mut search = Search { pid, found: None };
+    // SAFETY: The pointer stays valid until the synchronous enumeration returns.
+    unsafe {
+        EnumWindows(
+            Some(find_window),
+            LPARAM(&mut search as *mut Search as isize),
+        )
+    }
+    .map_err(io::Error::other)?;
+    if let Some(hwnd) = search.found {
+        let mut actual = 0;
+        // SAFETY: hwnd came from enumeration and actual is writable. Recheck
+        // ownership immediately before posting because windows can disappear.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut actual)) };
+        if actual == pid {
+            // SAFETY: Posting scalar WM_CLOSE parameters requires no borrowed
+            // memory; the OS validates the window handle.
+            unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+                .map_err(io::Error::other)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

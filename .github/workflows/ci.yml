@@ -1,0 +1,100 @@
+name: Launchy Preview
+on:
+  pull_request:
+  push:
+    branches: [dev, agent/launchy-preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: launchy-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-v3
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang lld cmake pkg-config \
+            libssl-dev libzstd-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libwayland-dev \
+            libasound2-dev fontconfig fonts-dejavu-core libvulkan1 mesa-vulkan-drivers vulkan-tools
+          echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
+      - &rust
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
+      - run: python3 -B -m unittest discover -s scripts
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets --features visual-tests -- -D warnings
+      - shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cargo test --locked | tee tests.log
+          cargo test --locked -p launchy-windows | tee -a tests.log
+          cargo check --locked --target x86_64-pc-windows-msvc -p launchy-windows -p launchy-cli --all-targets
+          cargo tree --locked --target x86_64-pc-windows-msvc -p launchy-cli > cli-tree.txt
+          if grep -i gpui cli-tree.txt; then exit 1; fi
+          cargo tree --locked --target x86_64-pc-windows-msvc -p launchy-ui -e normal,features > ui-tree.txt
+          if grep -E 'gpui.*feature "(driver|driver-in-release|test-support)"' ui-tree.txt; then exit 1; fi
+          cargo test --locked -p launchy-ui | tee -a tests.log
+          mkdir target/frames
+          cargo test --locked -p launchy-ui --features visual-tests --test rendering | tee -a tests.log
+          python3 scripts/check_ci.py linux
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frames-${{ github.sha }}
+          path: target/frames/*.png
+          if-no-files-found: error
+  windows:
+    needs: linux
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - *checkout
+      - *registry
+      - *rust
+      - name: Check packaging prerequisites
+        run: python -c "import sys, tomllib; print(sys.version)"
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Prepare Core Audio for the read-only A2 probe
+        run: |
+          foreach ($name in 'AudioEndpointBuilder', 'Audiosrv') {
+            $service = Get-Service $name
+            $service | Format-Table Name, Status, StartType
+            if ($service.StartType -eq 'Disabled') { Set-Service $name -StartupType Manual }
+            Start-Service $name
+          }
+      - run: |
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          cargo test --locked --workspace 2>&1 | Tee-Object -FilePath tests.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - run: python scripts/check_ci.py windows
+      - run: cargo build --locked --release -p launchy-cli -p launchy-ui
+      - if: needs.linux.result == 'success'
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: ./scripts/package.ps1
+      - if: needs.linux.result == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
