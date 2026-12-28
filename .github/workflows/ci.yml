@@ -189,3 +189,13 @@ jobs:
           path: dist/*
           if-no-files-found: error
           compression-level: 0
+      - name: Show manual release instructions
+        if: github.event_name != 'pull_request' && github.ref_type == 'branch'
+        shell: bash
+        run: |
+          {
+            echo '### Optional: publish this tested ZIP'
+            echo "Open [the release workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/release.yml) and choose **Run workflow**."
+            printf 'Select branch **%s** and enter CI run ID **%s**. The branch must still point at %s.\n' "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" "$GITHUB_SHA"
+            echo 'Manual dispatch becomes available once the workflow is on the default branch.'
+          } >> "$GITHUB_STEP_SUMMARY"
