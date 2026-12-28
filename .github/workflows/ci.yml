@@ -82,9 +82,10 @@ jobs:
             if ($service.StartType -eq 'Disabled') { Set-Service $name -StartupType Manual }
             Start-Service $name
           }
-      - run: |
+      - name: Run all Windows test targets
+        run: |
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-          cargo test --locked --workspace 2>&1 | Tee-Object -FilePath tests.log
+          cargo test --locked --workspace --no-fail-fast 2>&1 | Tee-Object -FilePath tests.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - run: python scripts/check_ci.py windows
       - run: cargo build --locked --release -p launchy-cli -p launchy-ui

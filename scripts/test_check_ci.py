@@ -11,7 +11,8 @@ RUN_TESTS = (
     "saving_during_execution_updates_the_next_run_only",
 )
 A3 = "audio::com::windows_tests::a3_hardware_switch_repeat_unplug_and_explicit_shutdown"
-MARKERS = ("P2 window probe passed", "K2 and P2 passed", "P3 passed")
+MARKERS = ("P2 window probe passed", "P2 EXE paths passed: Unicode, junction, long",
+           "K2 and P2 passed", "P3 passed")
 
 
 def summary(passed, *, failed=0, ignored=0, filtered=0):
@@ -71,6 +72,11 @@ class CheckCiTests(unittest.TestCase):
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, marker):
                 log = windows_log(markers=[item for item in MARKERS if item != marker])
                 self.check_windows(log)
+
+    def test_windows_cases_cannot_be_replaced_by_similarly_named_tests(self):
+        for name in WINDOWS_TESTS:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                self.check_windows(windows_log().replace(name, name + "_standin"))
 
     def test_linux_requires_v1_case_and_all_nonempty_frames(self):
         frames = Mock()

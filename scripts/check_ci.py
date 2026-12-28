@@ -72,6 +72,9 @@ LINUX_TESTS = ("v1_studio_screens",)
 WINDOWS_TESTS = (
     "audio::com::windows_tests::a2_enumerates_both_flows_and_activates_policy_without_writing",
     "s2_long_directory_and_locked_destination",
+    "process::win32::tests::short_executable_drops_prefix_only_for_application_name",
+    "process::win32::tests::executable_prefix_removal_counts_utf16_including_prefix_and_nul",
+    "process::win32::tests::non_equivalent_dos_path_keeps_verbatim_prefix",
 )
 HARDWARE_TEST = "audio::com::windows_tests::a3_hardware_switch_repeat_unplug_and_explicit_shutdown"
 
@@ -115,14 +118,15 @@ def check(log, windows, frames):
     lines = log.splitlines()
     passed, ignored = read_results(lines)
     passed_ids = set(passed)
-    # W adds A2 and the native S2 test, while V1 runs on Linux only.
-    if len(passed_ids) < (59 if windows else 58):
+    expected_tests = COMMON_TESTS + (WINDOWS_TESTS if windows else LINUX_TESTS)
+    if len(passed_ids) < len(expected_tests):
         raise ValueError(f"Only {len(passed_ids)} distinct tests passed")
     required = ["e1_", "u1_", "u2_", "u3_", "u4_", "a1_", "c1_", "c2_", "c3_", "c4_"]
     if windows:
         required.extend(["a2_", "s2_long_directory_and_locked_destination"])
         # These harness-free targets report their results via exact stdout lines.
-        for marker in ("P2 window probe passed", "K2 and P2 passed", "P3 passed"):
+        for marker in ("P2 window probe passed", "P2 EXE paths passed: Unicode, junction, long",
+                       "K2 and P2 passed", "P3 passed"):
             if marker not in lines:
                 raise ValueError(f"Missing Windows result: {marker}")
         if ignored != [HARDWARE_TEST]:
@@ -144,7 +148,7 @@ def check(log, windows, frames):
     for prefix in required:
         if not any(name.split("::")[-1].startswith(prefix) for name in passed_ids):
             raise ValueError(f"Missing successful test: {prefix}")
-    missing = set(COMMON_TESTS + (WINDOWS_TESTS if windows else LINUX_TESTS)) - passed_ids
+    missing = set(expected_tests) - passed_ids
     if missing:
         raise ValueError(f"Missing required test cases: {', '.join(sorted(missing))}")
     print(f"{len(passed)} tests passed; ignored: {ignored}")

@@ -7,7 +7,9 @@ fn main() {}
 
 #[cfg(windows)]
 fn main() {
-    use helper::{Fixture, Mode, bounded_output, run_if_helper, wait_for_file};
+    use helper::{
+        Fixture, Mode, READY_TIMEOUT, bounded_output, cli_output, run_if_helper, wait_for_file,
+    };
     use launchy_core::{Action, Direction, IfRunning, Processes, Profile, Wait};
     use launchy_store::{Config, Store};
     use launchy_windows::WindowsProcesses;
@@ -31,6 +33,8 @@ fn main() {
     let target = Fixture::new(Mode::Normal).unwrap();
     let other = Fixture::new(Mode::Normal).unwrap();
     let path = target.exe.to_str().unwrap();
+    let canonical = fs::canonicalize(path).unwrap();
+    assert!(canonical.to_str().unwrap().encode_utf16().count() < 260);
     let junction = root.path().join("helper junction");
     let link = bounded_output(
         Command::new("cmd.exe")
@@ -47,31 +51,39 @@ fn main() {
     assert!(target.matches_image(&alias));
     let alias = alias.to_str().unwrap();
     let mut bystander = other.spawn().unwrap();
-    let deadline = || Instant::now() + Duration::from_secs(15);
+    let deadline = || Instant::now() + READY_TIMEOUT;
     wait_for_file(&other.ready(bystander.0.id()), deadline()).unwrap();
     let mut profile = Profile::new("K2").unwrap();
+    let start = |path: &str, if_running| Action::StartApp {
+        path: path.into(),
+        if_running,
+        wait: Wait::Window(12000),
+    };
     let step = profile
-        .add(
-            Direction::Launch,
-            Action::StartApp {
-                path: path.into(),
-                if_running: IfRunning::Skip,
-                wait: Wait::Window(12000),
-            },
-        )
+        .add(Direction::Launch, start(path, IfRunning::Skip))
         .unwrap();
     let shutdown_step = profile.shutdown[0].id;
-    let invoke = |cmd: &str, expected: &str| {
-        let out = bounded_output(
+    let invoke = |target: &Fixture, cmd: &str, expected: &str| {
+        let out = cli_output(
             Command::new(cli)
                 .args([cmd, &profile.id.to_string()])
-                .env("LOCALAPPDATA", root.path())
-                .stdin(Stdio::null()),
-            Duration::from_secs(25),
+                .env("LOCALAPPDATA", root.path()),
         )
-        .unwrap_or_else(|error| panic!("{cmd}: {error}"));
+        .unwrap_or_else(|error| {
+            let target_pids = target.processes().map(|processes| {
+                processes
+                    .into_iter()
+                    .map(|process| process.pid)
+                    .collect::<Vec<_>>()
+            });
+            panic!("{cmd} (expecting {expected}): {error}; target helper PIDs: {target_pids:?}");
+        });
         assert!(out.status.success(), "{cmd}: {out:?}");
-        assert!(out.stderr.is_empty(), "{cmd}: {out:?}");
+        assert!(
+            out.stderr.is_empty(),
+            "{cmd}: stderr {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(!stdout.contains("HELPER_STDOUT"), "{cmd}: {stdout}");
         let id = if cmd == "launch" { step } else { shutdown_step };
@@ -112,42 +124,26 @@ fn main() {
         assert_eq!(count(&other), 1, "running(): {paths:?}");
     };
     assert_running(0);
-    invoke("launch", "Done");
+    invoke(&target, "launch", "Done");
     let mut running = target.processes().unwrap();
     assert_eq!(running.len(), 1);
     let first = running.pop().unwrap();
     assert_eq!(pids(), [first.pid]);
     wait_for_file(&target.ready(first.pid), deadline()).unwrap();
     assert_eq!(first.exit_code().unwrap(), None);
-    config.profiles[0]
-        .edit(
-            Direction::Launch,
-            step,
-            Action::StartApp {
-                path: alias.into(),
-                if_running: IfRunning::Skip,
-                wait: Wait::Window(12000),
-            },
-        )
-        .unwrap();
-    config = store.save(&config).unwrap();
-    invoke("launch", "AlreadySatisfied");
+    let mut set_target = |path, if_running| {
+        config.profiles[0]
+            .edit(Direction::Launch, step, start(path, if_running))
+            .unwrap();
+        config = store.save(&config).unwrap();
+    };
+    set_target(alias, IfRunning::Skip);
+    invoke(&target, "launch", "AlreadySatisfied");
     assert_eq!(pids(), [first.pid]);
     assert_eq!(first.exit_code().unwrap(), None);
     assert_running(1);
-    config.profiles[0]
-        .edit(
-            Direction::Launch,
-            step,
-            Action::StartApp {
-                path: alias.into(),
-                if_running: IfRunning::StartAnother,
-                wait: Wait::Window(12000),
-            },
-        )
-        .unwrap();
-    store.save(&config).unwrap();
-    invoke("launch", "Done");
+    set_target(alias, IfRunning::StartAnother);
+    invoke(&target, "launch", "Done");
     let running = target.processes().unwrap();
     assert_eq!(running.len(), 2);
     let second = running
@@ -162,11 +158,12 @@ fn main() {
     wait_for_file(&target.ready(second.pid), deadline()).unwrap();
     assert_eq!(first.exit_code().unwrap(), None);
     assert_eq!(second.exit_code().unwrap(), None);
-    let mut manual = target.spawn().unwrap();
+    let mut manual = target
+        .compare_with_command(&[first.pid, second.pid])
+        .unwrap();
     let manual_pid = manual.0.id();
-    wait_for_file(&target.ready(manual_pid), deadline()).unwrap();
     assert_running(1);
-    invoke("shutdown", "Done");
+    invoke(&target, "shutdown", "Done");
     let mut started = pids();
     started.sort_unstable();
     let mut expected = [first.pid, second.pid, manual_pid];
@@ -179,8 +176,24 @@ fn main() {
     assert_eq!(second.exit_code().unwrap(), Some(0), "second CLI helper");
     assert!(manual.0.try_wait().unwrap().unwrap().success());
     assert_running(0);
-    invoke("shutdown", "AlreadySatisfied");
+    invoke(&target, "shutdown", "AlreadySatisfied");
     assert!(bystander.0.try_wait().unwrap().is_none());
+    drop(bystander);
+
+    let long = Fixture::long_path().unwrap();
+    let long_path = long.exe.to_str().unwrap();
+    assert!(long_path.encode_utf16().count() > 260);
+    set_target(long_path, IfRunning::Skip);
+    invoke(&long, "launch", "Done");
+    let running = long.processes().unwrap();
+    assert_eq!(running.len(), 1);
+    let child = &running[0];
+    wait_for_file(&long.ready(child.pid), deadline()).unwrap();
+    let mut reference = long.compare_with_command(&[child.pid]).unwrap();
+    invoke(&long, "shutdown", "Done");
+    assert_eq!(child.exit_code().unwrap(), Some(0));
+    assert!(reference.0.try_wait().unwrap().unwrap().success());
+    println!("P2 EXE paths passed: Unicode, junction, long");
     println!("K2 and P2 passed");
     if packaged.is_some() {
         println!("Packaged K2 passed: {}", Path::new(cli).display());
@@ -298,12 +311,14 @@ fn close_during_window_creation() {
     // Its sibling can only receive WM_CLOSE if Shutdown enumerates them again.
     let exited = fixture.exited(first.0.id());
     let path = fixture.exe.to_str().unwrap();
+    let close_timeout = Duration::from_secs(10);
+    let close_deadline = Instant::now() + close_timeout;
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            wait_for_file(&exited, deadline).unwrap();
+            wait_for_file(&exited, close_deadline).unwrap();
             std::fs::write(fixture.dir().join("show"), "ready").unwrap();
         });
-        let result = WindowsProcesses::default().close(path, Duration::from_secs(10));
+        let result = WindowsProcesses::default().close(path, close_timeout);
         assert_eq!(result.unwrap(), Change::Done);
     });
     assert!(fixture.ready(late.0.id()).is_file());

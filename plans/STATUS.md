@@ -1,44 +1,64 @@
 # Состояние исполнения Launchy Preview
 
-Чекпоинт 28.12.2026: ветка `agent/launchy-preview`, база dev `c59c794b05b038b8932335287c3a75dc47062440`. Реализация и workflow локально, нового коммита и push нет. Пользовательский untracked `opencode.json` не относится к реализации.
+Чекпоинт 28.12.2026: ветка `agent/launchy-preview`, база исправления `fde01417445c04947dffc37e3e796dcf89f1a6ca`. Владелец отправил первую реализацию и workflow. Пользовательский untracked `opencode.json` не относится к реализации.
 
 | Этап | Локально | Windows CI | Доказательства / остаток |
 |---|---|---|---|
-| 00 | PASS | BLOCKED | MCP: `beta-tank`, `dev` на базе; ветка ещё не отправлена, инструментов чтения Actions/logs/artifacts нет, `gh` без входа |
+| 00 | PASS | PASS | MCP: `beta-tank`, ветка, workflow, задания, логи и скачивание артефакта подтверждены |
 | 01 | PASS | PENDING | fmt, Linux/MSVC Clippy и L/G/V прошли; нативная линковка и ZIP ожидают W |
 | 02 | PASS | PENDING | A1 8/8, ревью COM/ABI выполнено; A2 только проверка типов; A3 `SKIP: hardware` |
 | 03 | PASS | PENDING | Core 10/10, C1–C4 и независимое ревью Shutdown |
 | 04 | PASS | PENDING | Store 12/12, CLI 7/7, пример `docs/config.md`; повторное ревью замены выполнено, Windows S2 ожидает W |
-| 05 | PASS | PENDING | P1 9/9, независимое ревью Win32; нативные P2/P3/K2 и повтор K2 из ZIP не запускались |
+| 05 | PASS | BLOCKED | P1 9/9; в W на `fde0141` первый `launch` в K2 не закрывает канал stdout. Исправление прошло кросс-проверку, нужен новый W |
 | 06 | PASS | PENDING | V1 1/1, 44 PNG обеих тем при 100%/150%, лично просмотрены выборки; ревью UI прошло |
 | 07 | PASS | PENDING | G 11/11, включая U1–U4 и E1 с CLI `show`; повтор E1 на W |
-| 08 | BLOCKED | PENDING | README, smoke и сценарий упаковки готовы; нет прогона W и ZIP по проверенному SHA |
+| 08 | BLOCKED | BLOCKED | [Прогон №1](https://github.com/beta-tank/launchy/actions/runs/52236536708): Linux PASS, Windows FAIL, до release и ZIP не дошёл |
 
 `TODO` → `IN PROGRESS` → `PASS` либо `BLOCKED` с причиной. `PENDING` — ждём внешний результат. `SKIP` — только для условной проверки с объяснением; не засчитывать как PASS. Допустимо подтвердить несколько этапов одним прогоном CI на содержащей их ревизии.
 
-**Следующий шаг:** владельцу закоммитить и отправить `agent/launchy-preview` с `.github/workflows/ci.yml`, передать SHA и ссылку на прогон. Для проверки [08](08-preview.md) нужны чтение Actions с логами и скачиванием артефактов либо выгрузка логов обоих заданий и артефактов `preview-<SHA>`, `frames-<SHA>`. [Промпт для продолжения](RESUME.md).
+**Следующий шаг:** владельцу закоммитить и отправить локальное исправление на `agent/launchy-preview`. Проверить новый SHA через Actions MCP, сверить W и ZIP. [Промпт для продолжения](RESUME.md).
 
 **Разрешения на запись в GitHub:** владелец разрешил создать локальную ветку `agent/launchy-preview`, push делает сам по готовности. Внешних записей нет.
 
-**Передача владельцу.** `git add --dry-run` по списку ниже показал 68 изменённых или новых файлов. Индекс пуст. Перед отправкой проверьте состав коммита:
+Для второго прогона с `fde0141` владелец может отправить только девять исправленных файлов:
 
 ```sh
-git add -- .github/workflows/ci.yml .gitignore Cargo.lock Cargo.toml README.md crates docs plans/CONTRACTS.md plans/RESUME.md plans/STATUS.md rust-toolchain.toml scripts
-git diff --cached --stat
-git diff --cached --check
-git commit -m "Implement Launchy 0.1.0-preview.1 and Windows preview CI"
-git push -u origin agent/launchy-preview
+git diff --check
+git commit -m "Isolate Windows child handles and improve K2 diagnostics" -- \
+  .github/workflows/ci.yml crates/launchy-cli/tests/windows_e2e.rs \
+  crates/launchy-windows/src/process/win32.rs crates/launchy-windows/tests/helper/mod.rs \
+  scripts/check_ci.py scripts/test_check_ci.py \
+  plans/CONTRACTS.md plans/RESUME.md plans/STATUS.md
+git push origin agent/launchy-preview
 ```
 
-Контрольная сумма входов сборки и упаковки на Linux: `9b34d3478fe68ad5d9c5fe9f96fd12fa42c66af1ff4e2d572f92d5867367c1a3`. Это локальная сверка до появления SHA коммита и ZIP. В изолированной копии этих 65 файлов прошли Cargo metadata, тесты Python, `THIRD-PARTY.txt` получился побайтно идентичным.
+**Активные поручения:** нет. Исправление проверено локально и готово к отправке владельцем. **Preview Blocked** до нативных проверок и сверки артефакта.
 
-```sh
-git ls-files -co --exclude-standard -z -- .github/workflows/ci.yml Cargo.lock Cargo.toml LICENSE README.md crates docs rust-toolchain.toml scripts | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
-```
+## Передача в новую сессию
 
-**Активные поручения:** нет. **Preview Blocked** до нативных проверок и сверки артефакта.
+1. **Проверить отправку владельцем.** Сверить локальный и удалённый HEAD и `actions_list` по `agent/launchy-preview`. Все три замечания предыдущего ревью обработаны в рабочем дереве. Пока на сервере только `fde0141`, исправления недоступны Actions. Старый прогон не перезапускать.
+2. **Проверить новые тесты.** В W ожидаются минимум 62 успешных libtest (включая три `process::win32::tests`), один ignored A3 и четыре обязательных маркера из `scripts/check_ci.py`. В K2 обычного и распакованного CLI проверить `P2 EXE paths passed: Unicode, junction, long`: для каждого пути helper сравнивает `current_exe()` и аргументы с результатом запуска через Rust `Command` с каноническим путём.
+3. **Подтвердить нативный результат после push владельца.** При правках повторить затронутые локальные проверки. По новому прогону сверить checkout SHA обоих заданий, реальные логи и отсутствие неожиданных пропусков. На Windows обязательны A2 (оба направления и активация policy без записи), P2/P3, K2, Windows S2, E1, сборка обоих release EXE и K2 из распакованного CLI. Скачать `preview-<SHA>` через MCP и сверить комплект и SHA-256 ZIP с `.sha256` и `report.txt`. Старый прогон `52236536708` относится только к `fde0141`. A3 остаётся `SKIP: hardware`, реальное переключение звука в CI запрещено. Интерактивные фокус, DPI, системный диалог и внешний вид Windows 11 остаются условными.
 
 ## Журнал
+
+28.12.2026 · Повторное независимое ревью теста `pro`: сигнатура и параметры `SetHandleInformation` корректны. По замечаниям ведущий закрыл родительскую копию дескриптора сразу после spawn, сделал проверку stdin безусловной (у контрольных запусков `Stdio::null()`), разделил дедлайны подготовки P3 и ожидания выхода первого окна при Shutdown. После правок повторены fmt, обе Linux Clippy, MSVC check и Clippy, workspace Linux 58/58 с проверкой журнала и кадров, временные тесты тайм-аутов и утечек трёх каналов. Результата нативного прогона этих изменений ещё нет.
+
+28.12.2026 · Независимый `pro` подтвердил формат путей и не нашёл блокирующих дефектов в запуске. По замечаниям ведущий добавил K2 с непустым stdin у CLI, обязательным EOF на stdin helper и проверкой EOF отдельного наследуемого канала после выхода CLI. Аварийное самозавершение обычного helper учитывает пять вызовов CLI и четыре ожидания готовности; дедлайны вызовов (25 с) и готовности (15 с) сохранены. Локальная оснастка с `fcntl` вместо `SetHandleInformation` и коротким дедлайном обнаружила намеренную утечку дополнительного канала и прошла при изоляции; Win32 ожидает W. Список отправки сверен через `git commit --dry-run`: все девять изменённых файлов, без пользовательского файла.
+
+28.12.2026 · Повтор ведущим на `fde0141` с локальным исправлением: Linux L/G/V 29 + 17 + 11 + 1; `cargo test --locked --workspace --features visual-tests --no-fail-fast` через PowerShell 58 passed, 0 failed, 0 ignored; `check_ci.check` подтвердил лог и 44 разных PNG. `cargo fmt --all -- --check`, Clippy workspace `--all-targets -- -D warnings` на Linux с/без `visual-tests` и для `x86_64-pc-windows-msvc`, MSVC check CLI/Windows `--all-targets`, actionlint и `git diff --check` прошли. `python3 -B -m unittest discover -s scripts` 21/21. До правки `check_ci.py` тест пропуска нового маркера воспроизвёл ложный успех. Исправлена также проверка подмены имён похожими. Новые нативные тесты только скомпилированы до метаданных.
+
+28.12.2026 · `pro` сверил Rust 1.101: [`resolve_exe`](https://github.com/rust-lang/rust/blob/1.101.0/library/std/src/sys/process/windows.rs#L491-L505) и [построение строки команды](https://github.com/rust-lang/rust/blob/1.101.0/library/std/src/sys/process/windows.rs#L894-L905) используют разные представления пути. Восстановлена совместимость, добавлены тесты Unicode, 260/261 UTF-16 с NUL и неэквивалентности, разделены сообщения для трёх `NUL` и двух операций со списком дескрипторов. `main` воспроизвёл потерю снимков при тайм-ауте процесса и добавил вывод обоих потоков без ожидания EOF. Ведущий повторил 3/3 на временной оснастке Linux с фактическими функциями и отдельно проверил утечки stdout и stderr по одной. Ведущий добавил сравнение с `Command` при реальном запуске в K2, включая длинный путь, а также обязательные имена и маркер в CI.
+
+28.12.2026 · Возобновление 05/08: на входе `agent/launchy-preview`, `fde0141`, семь изменённых файлов из передачи и пользовательский untracked `opencode.json` вне работы. Через GitHub MCP подтверждены `beta-tank`, тот же SHA на сервере и единственный прогон №1. Повтор на старом SHA не запускался.
+
+28.12.2026 · Первое независимое статическое ревью Win32 FFI: блокирующих дефектов в `STARTUPINFOEXW` и `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` не найдено. Сверены размеры, выравнивание, время жизни буферов, освобождение дескрипторов, кавычки и флаги запуска. Нативных тестов ревьюер не запускал, правок не делал. Замечания касались совместимости пути и диагностики ошибок.
+
+28.12.2026 · Исправление на базе `fde0141`. `pro` ограничил наследование тремя специально открытыми `NUL` через `CreateProcessW` и `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (см. CONTRACTS). Второй `pro` сохранил дедлайн K2 и обязательный EOF stdout и stderr, добавил диагностику PID, кода выхода, захваченных данных и подтверждение `WM_CLOSE` → `WM_DESTROY` для успешного завершения обычного и задержанного helper. Ведущий проверил на Linux обе утечки по отдельности и штатный EOF на временной оснастке с фактическим кодом чтения каналов; Windows-запуск остаётся непроверенным. На временном Cargo-пакете через PowerShell после намеренного падения первой цели выполнена следующая, итоговый код 101 сохранён.
+
+28.12.2026 · Ведущий: `cargo fmt --all -- --check`, Clippy Linux с/без `visual-tests` и MSVC Clippy workspace `--all-targets -- -D warnings`, MSVC check CLI/Windows `--all-targets` PASS. L/G/V 29 + 17 + 11 + 1, `cargo test --locked --workspace --no-fail-fast --features visual-tests` через PowerShell на Linux — 58 passed, 0 failed, 0 ignored, `check_ci.py` подтвердил журнал и 44 PNG. Python unittest 20/20, actionlint и синтаксис изменённого шага PowerShell PASS. Повторный нативный прогон возможен после push владельца.
+
+28.12.2026 · [Push №1](https://github.com/beta-tank/launchy/actions/runs/52236536708), `fde01417445c04947dffc37e3e796dcf89f1a6ca`. SHA совпал с checkout обоих заданий и локальным HEAD, контрольная сумма 65 входов соответствует проверенной перед отправкой (`9b34d347…`). MCP: прочитаны оба лога. [Linux](https://github.com/beta-tank/launchy/actions/runs/52236536708/job/161536029253), Ubuntu 24.04.5 LTS: Python 20/20, Rust 58 passed, 0 failed, 0 ignored, включая E1/V1; в скачанном [frames](https://github.com/beta-tank/launchy/actions/runs/52236536708/artifacts/18026303163) 44 уникальных непустых PNG. [Windows](https://github.com/beta-tank/launchy/actions/runs/52236536708/job/161542877348), Server 2025 Datacenter 10.0.26100, образ `windows-2025-vs2026` 20261213.340.1: Clippy PASS, службы AudioEndpointBuilder и Audiosrv Running, CLI 7 passed, 0 failed, 0 ignored. Затем `windows_e2e.rs:72` — `launch: stdout pipe did not close` через 25 с, exit 1. A2, остальные наборы, release и упаковка не достигнуты, ZIP отсутствует. Добавлен `--no-fail-fast` для выполнения остальных тестовых целей при ошибках с сохранением ненулевого кода и блокировки упаковки.
 
 28.12.2026 · Свежий `pro` завершил статическое ревью исправлений 08 без существенных замечаний. Финальная сверка GitHub MCP: доступны `dev` на базе и `main`, workflow реализации на `dev` нет. Инструменты и ресурсы MCP для Actions не обнаружены; ссылки на запуск, SHA кандидата и ZIP отсутствуют. Владелец отправляет ветку.
 

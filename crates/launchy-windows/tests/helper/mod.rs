@@ -5,7 +5,7 @@
 use std::{
     ffi::OsString,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     mem,
     os::windows::{
         ffi::OsStringExt,
@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
@@ -23,8 +24,8 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            ERROR_NO_MORE_FILES, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
-            WAIT_TIMEOUT, WPARAM,
+            ERROR_NO_MORE_FILES, HANDLE, HANDLE_FLAG_INHERIT, HINSTANCE, HWND, LPARAM, LRESULT,
+            SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         System::{
             Diagnostics::ToolHelp::{
@@ -44,12 +45,14 @@ use windows::{
 };
 
 const EXE_NAME: &str = "launchy-helper.exe";
-const LIFETIME: Duration = Duration::from_secs(60);
+const CLI_TIMEOUT: Duration = Duration::from_secs(25);
+pub const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(20);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 static REFUSE: AtomicBool = AtomicBool::new(false);
 static CLOSE_RECEIVED: AtomicBool = AtomicBool::new(false);
 static DESTROYED: AtomicBool = AtomicBool::new(false);
+static DESTROYED_AFTER_CLOSE: AtomicBool = AtomicBool::new(false);
 
 /// The mode file is shared by instances of one copied executable. Configure it
 /// before starting instances; use another `Fixture` for a different mode.
@@ -69,8 +72,19 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new(mode: Mode) -> io::Result<Self> {
+        Self::create(mode, Path::new(""))
+    }
+
+    pub fn long_path() -> io::Result<Self> {
+        let part = "nested".repeat(24);
+        Self::create(Mode::Normal, &Path::new(&part).join(&part))
+    }
+
+    fn create(mode: Mode, subdir: &Path) -> io::Result<Self> {
         let dir = tempfile::Builder::new().prefix("launchy окно-").tempdir()?;
-        let exe = dir.path().join(EXE_NAME);
+        let parent = dir.path().join(subdir);
+        fs::create_dir_all(&parent)?;
+        let exe = parent.join(EXE_NAME);
         fs::copy(std::env::current_exe()?, &exe)?;
         let image = fs::canonicalize(&exe)?;
         let value = match mode {
@@ -79,7 +93,7 @@ impl Fixture {
             Mode::Refuse => "refuse",
             Mode::NoWindow => "no-window",
         };
-        fs::write(dir.path().join("mode"), value)?;
+        fs::write(parent.join("mode"), value)?;
         Ok(Self {
             _dir: dir,
             exe,
@@ -92,7 +106,29 @@ impl Fixture {
     }
 
     pub fn spawn(&self) -> io::Result<OwnedHelper> {
-        Ok(OwnedHelper(Command::new(&self.exe).spawn()?))
+        Self::spawn_manual(&self.exe)
+    }
+
+    fn spawn_manual(path: &Path) -> io::Result<OwnedHelper> {
+        let child = Command::new(path).stdin(Stdio::null()).spawn()?;
+        Ok(OwnedHelper(child))
+    }
+
+    /// Compare the module path and argv seen inside each ready helper with
+    /// Rust's Command given the same canonical executable as Launchy.
+    pub fn compare_with_command(&self, pids: &[u32]) -> io::Result<OwnedHelper> {
+        let reference = Self::spawn_manual(&self.image)?;
+        let pid = reference.0.id();
+        wait_for_file(&self.ready(pid), Instant::now() + READY_TIMEOUT)?;
+        let expected = fs::read_to_string(self.started(pid))?;
+        for &child in pids {
+            assert_eq!(
+                fs::read_to_string(self.started(child))?,
+                expected,
+                "helper {child}"
+            );
+        }
+        Ok(reference)
     }
 
     pub fn ready(&self, pid: u32) -> PathBuf {
@@ -245,44 +281,142 @@ impl Drop for OwnedHelper {
     }
 }
 
+/// Give the CLI nonempty stdin and a separate inheritable pipe. A launched
+/// helper must see EOF on stdin and must not keep the unrelated pipe open.
+pub fn cli_output(command: &mut Command) -> io::Result<Output> {
+    let deadline = Instant::now() + CLI_TIMEOUT;
+    let (stdin, mut input) = io::pipe()?;
+    input.write_all(b"CLI input")?;
+    drop(input);
+    command.stdin(stdin);
+
+    let (reader, writer) = io::pipe()?;
+    // SAFETY: writer owns the live handle. This single-threaded test harness
+    // spawns only the CLI while the writer is inheritable.
+    unsafe {
+        SetHandleInformation(
+            HANDLE(writer.as_raw_handle()),
+            HANDLE_FLAG_INHERIT.0,
+            HANDLE_FLAG_INHERIT,
+        )
+    }
+    .map_err(io::Error::other)?;
+    let child = spawn_piped(command)?;
+    drop(writer);
+    let probe = PipeCapture::start(reader);
+    let output = capture_output(child, deadline)?;
+    probe.wait_for_eof(deadline).map_err(|error| {
+        io::Error::new(error.kind(), format!("unrelated inherited pipe: {error}"))
+    })?;
+    Ok(output)
+}
+
 pub fn bounded_output(command: &mut Command, timeout: Duration) -> io::Result<Output> {
     let deadline = Instant::now() + timeout;
-    let mut child = OwnedHelper(
+    capture_output(spawn_piped(command)?, deadline)
+}
+
+fn spawn_piped(command: &mut Command) -> io::Result<OwnedHelper> {
+    Ok(OwnedHelper(
         command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?,
-    );
+    ))
+}
+
+fn capture_output(mut child: OwnedHelper, deadline: Instant) -> io::Result<Output> {
     // Read both pipes concurrently so neither can block CLI exit. A descendant
     // inheriting even one pipe must not make the test wait indefinitely for EOF.
-    let stdout = read_pipe(child.0.stdout.take().unwrap());
-    let stderr = read_pipe(child.0.stderr.take().unwrap());
-    let status = wait_for_child(&mut child.0, deadline)?;
-    let receive = |pipe: Receiver<io::Result<Vec<u8>>>, name| {
-        pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|error| match error {
-                mpsc::RecvTimeoutError::Timeout => io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("{name} pipe did not close"),
-                ),
-                mpsc::RecvTimeoutError::Disconnected => io::Error::other(error),
-            })?
-    };
+    let pid = child.0.id();
+    let stdout = PipeCapture::start(child.0.stdout.take().unwrap());
+    let stderr = PipeCapture::start(child.0.stderr.take().unwrap());
+    let status = wait_for_child(&mut child.0, deadline).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "{error}; stdout: {}; stderr: {}",
+                stdout.snapshot(),
+                stderr.snapshot()
+            ),
+        )
+    })?;
+    let stdout_result = stdout.wait_for_eof(deadline);
+    let stderr_result = stderr.wait_for_eof(deadline);
+    if let Some(error) = stdout_result
+        .as_ref()
+        .err()
+        .or(stderr_result.as_ref().err())
+    {
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "process {pid} exited with {status}; stdout: {}; stderr: {}",
+                stdout.describe(stdout_result),
+                stderr.describe(stderr_result)
+            ),
+        ));
+    }
     Ok(Output {
         status,
-        stdout: receive(stdout, "stdout")?,
-        stderr: receive(stderr, "stderr")?,
+        stdout: stdout.into_bytes(),
+        stderr: stderr.into_bytes(),
     })
 }
 
-fn read_pipe(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>> {
-    let (send, receive) = mpsc::channel();
-    thread::spawn(move || {
-        let mut output = Vec::new();
-        let result = pipe.read_to_end(&mut output).map(|_| output);
-        let _ = send.send(result);
-    });
-    receive
+struct PipeCapture {
+    // Keep bytes available while the reader is blocked waiting for EOF.
+    bytes: Arc<Mutex<Vec<u8>>>,
+    finished: Receiver<io::Result<()>>,
+}
+
+impl PipeCapture {
+    fn start(mut pipe: impl Read + Send + 'static) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&bytes);
+        let (send, finished) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            let result = loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => break Ok(()),
+                    Ok(len) => captured.lock().unwrap().extend_from_slice(&buffer[..len]),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => break Err(error),
+                }
+            };
+            let _ = send.send(result);
+        });
+        Self { bytes, finished }
+    }
+
+    fn wait_for_eof(&self, deadline: Instant) -> io::Result<()> {
+        self.finished
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => {
+                    io::Error::new(io::ErrorKind::TimedOut, "pipe did not close")
+                }
+                mpsc::RecvTimeoutError::Disconnected => io::Error::other(error),
+            })?
+    }
+
+    fn describe(&self, result: io::Result<()>) -> String {
+        let state = match result {
+            Ok(()) => "EOF".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        format!("{state}, {}", self.snapshot())
+    }
+
+    fn snapshot(&self) -> String {
+        let bytes = self.bytes.lock().unwrap();
+        format!("captured {:?}", String::from_utf8_lossy(&bytes))
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        mem::take(&mut self.bytes.lock().unwrap())
+    }
 }
 
 fn wait_for_child(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
@@ -334,11 +468,14 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_CLOSE && REFUSE.load(Ordering::Relaxed) {
+    if msg == WM_CLOSE {
         CLOSE_RECEIVED.store(true, Ordering::Relaxed);
-        return LRESULT(0);
+        if REFUSE.load(Ordering::Relaxed) {
+            return LRESULT(0);
+        }
     }
     if msg == WM_DESTROY {
+        DESTROYED_AFTER_CLOSE.store(CLOSE_RECEIVED.load(Ordering::Relaxed), Ordering::Relaxed);
         DESTROYED.store(true, Ordering::Relaxed);
     }
     // SAFETY: Windows invokes this callback with the original window and
@@ -357,11 +494,32 @@ fn run_helper(exe: &Path) -> io::Result<()> {
     }
     REFUSE.store(mode == "refuse", Ordering::Relaxed);
     let start = Instant::now();
-    let deadline = start + LIFETIME;
+    // The bystander in K2 must outlive five CLI calls and four readiness
+    // waits. This is an orphan guard, independent of the test's own deadlines.
+    let guard = if mode == "normal" {
+        CLI_TIMEOUT * 5 + READY_TIMEOUT * 4 + Duration::from_secs(15)
+    } else {
+        Duration::from_secs(60)
+    };
+    let deadline = start + guard;
     let pid = std::process::id();
-    println!("HELPER_STDOUT");
-    eprintln!("HELPER_STDERR");
-    fs::write(dir.join(format!("{pid}.started")), mode.as_bytes())?;
+    {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "HELPER_STDOUT pid={pid}")?;
+        stdout.flush()?;
+    }
+    {
+        let mut stderr = io::stderr().lock();
+        writeln!(stderr, "HELPER_STDERR pid={pid}")?;
+        stderr.flush()?;
+    }
+    let args = std::env::args_os().collect::<Vec<_>>();
+    assert_eq!(args.len(), 1, "helper should receive only argv[0]");
+    assert_eq!(io::stdin().read(&mut [0])?, 0, "helper inherited CLI input");
+    fs::write(
+        dir.join(format!("{pid}.started")),
+        format!("{exe:?} {args:?}"),
+    )?;
     let mut window = None;
     if mode != "no-window" {
         if mode == "delayed" {
@@ -401,29 +559,42 @@ fn run_helper(exe: &Path) -> io::Result<()> {
     }
     fs::write(dir.join(format!("{pid}.ready")), mode.as_bytes())?;
     let mut close_reported = false;
-    while Instant::now() < deadline && !DESTROYED.load(Ordering::Relaxed) {
+    'messages: while Instant::now() < deadline && !DESTROYED.load(Ordering::Relaxed) {
         // SAFETY: MSG is initialized and only accessed on the owning GUI
         // thread. PeekMessageW writes it before the message is dispatched.
         unsafe {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
-                    DESTROYED.store(true, Ordering::Relaxed);
-                    break;
+                    break 'messages;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
-        if !close_reported && CLOSE_RECEIVED.load(Ordering::Relaxed) {
+        if mode == "refuse" && !close_reported && CLOSE_RECEIVED.load(Ordering::Relaxed) {
             fs::write(dir.join(format!("{pid}.close-received")), b"WM_CLOSE")?;
             close_reported = true;
         }
         thread::sleep(POLL);
     }
+    // Cleanup can itself send WM_DESTROY, so record the result first.
+    let closed = DESTROYED_AFTER_CLOSE.load(Ordering::Relaxed);
+    let timed_out = Instant::now() >= deadline;
     if let Some(hwnd) = window.filter(|_| !DESTROYED.load(Ordering::Relaxed)) {
         // SAFETY: This thread created the window and it has not been destroyed.
         unsafe { DestroyWindow(hwnd) }.map_err(io::Error::other)?;
+    }
+    if matches!(mode.as_str(), "normal" | "delayed") && !closed {
+        let (kind, reason) = if timed_out {
+            (io::ErrorKind::TimedOut, "lifetime expired")
+        } else {
+            (io::ErrorKind::Other, "message loop ended")
+        };
+        return Err(io::Error::new(
+            kind,
+            format!("helper {pid} ({mode}): {reason} without WM_CLOSE followed by WM_DESTROY"),
+        ));
     }
     fs::write(dir.join(format!("{pid}.exited")), b"exiting")?;
     Ok(())

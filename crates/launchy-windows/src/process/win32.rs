@@ -2,9 +2,11 @@ use super::lifecycle::{Adapter, AppPath, Candidate, Image, Scope, System, Window
 use launchy_core::{Change, Code, Failure, Processes};
 use std::{
     fs, io, mem,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    path::PathBuf,
-    process::{Command, Stdio},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::{Path, PathBuf},
     slice,
     time::{Duration, Instant},
 };
@@ -12,24 +14,31 @@ use windows::{
     Win32::{
         Foundation::{
             ERROR_ACCESS_DENIED, ERROR_ELEVATION_REQUIRED, ERROR_INSUFFICIENT_BUFFER,
-            ERROR_NO_MORE_FILES, HANDLE, HWND, LPARAM, STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT,
-            WPARAM,
+            ERROR_NO_MORE_FILES, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM, STILL_ACTIVE,
+            WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         Globalization::{CSTR_EQUAL, CompareStringOrdinal},
         Security::{
-            GetLengthSid, GetTokenInformation, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
-            TokenSessionId, TokenUser,
+            GetLengthSid, GetTokenInformation, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE,
+            TOKEN_QUERY, TOKEN_USER, TokenSessionId, TokenUser,
         },
-        Storage::FileSystem::GetDriveTypeW,
+        Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, GetDriveTypeW, GetFullPathNameW, OPEN_EXISTING,
+        },
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+                CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+                EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
+                InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+                OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
                 PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-                QueryFullProcessImageNameW, WaitForSingleObject,
+                QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+                UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
         UI::WindowsAndMessaging::{
@@ -37,7 +46,7 @@ use windows::{
             IsWindowVisible, PostMessageW, WM_CLOSE,
         },
     },
-    core::{BOOL, Error, PCWSTR, PWSTR},
+    core::{BOOL, Error, PCWSTR, PWSTR, w},
 };
 
 /// Windows process adapter. Use from a worker thread for discovery and shutdown.
@@ -160,19 +169,7 @@ impl System for Win32 {
                 "Launchy cannot start its own executable.",
             ));
         }
-        let child = Command::new(&executable)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| io_failure(&error, "Could not start the executable."))?;
-        Ok(Candidate {
-            pid: child.id(),
-            process: Process {
-                handle: child.into(),
-                wait_error: None,
-            },
-        })
+        spawn_isolated(&executable)
     }
 
     fn resolved(&self, path: &AppPath) -> Option<AppPath> {
@@ -266,6 +263,188 @@ impl System for Win32 {
 
     fn sleep(&mut self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+}
+
+fn spawn_isolated(executable: &Path) -> Result<Candidate<Process>, Failure> {
+    const MESSAGE: &str = "Could not start the executable.";
+    let (application, mut command_line) =
+        spawn_paths(executable).map_err(|error| io_failure(&error, MESSAGE))?;
+    let stdin = open_null(GENERIC_READ.0)
+        .map_err(|error| win_failure(&error, "Could not open NUL for standard input."))?;
+    let stdout = open_null(GENERIC_WRITE.0)
+        .map_err(|error| win_failure(&error, "Could not open NUL for standard output."))?;
+    let stderr = open_null(GENERIC_WRITE.0)
+        .map_err(|error| win_failure(&error, "Could not open NUL for standard error."))?;
+    let handles = [raw(&stdin), raw(&stdout), raw(&stderr)];
+    let mut attributes = ProcessAttributes::new().map_err(|error| {
+        win_failure(
+            &error,
+            "Could not initialize the child process attribute list.",
+        )
+    })?;
+    let list = attributes.as_ptr();
+    // SAFETY: the initialized list has room for one attribute. The handle array and its
+    // owned handles outlive the list.
+    unsafe {
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            Some(handles.as_ptr().cast()),
+            mem::size_of_val(&handles),
+            None,
+            None,
+        )
+    }
+    .map_err(|error| win_failure(&error, "Could not set the child process handle list."))?;
+
+    let startup = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: mem::size_of::<STARTUPINFOEXW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdInput: handles[0],
+            hStdOutput: handles[1],
+            hStdError: handles[2],
+            ..Default::default()
+        },
+        lpAttributeList: list,
+    };
+    let mut child = PROCESS_INFORMATION::default();
+    // SAFETY: both UTF-16 buffers are NUL-terminated, the command line is writable,
+    // and startup points to a live extended struct with the initialized handle list.
+    // Win32 requires TRUE for the list and inherits only its NUL handles.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(application.as_ptr()),
+            Some(PWSTR(command_line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            None,
+            PCWSTR::null(),
+            (&raw const startup).cast::<STARTUPINFOW>(),
+            &mut child,
+        )
+    }
+    .map_err(|error| {
+        let code = error.code().0 as u32;
+        // Decode HRESULT_FROM_WIN32 to keep the existing spawn error classification.
+        if code >> 16 == 0x8007 {
+            io_failure(
+                &io::Error::from_raw_os_error((code & 0xffff) as i32),
+                MESSAGE,
+            )
+        } else {
+            win_failure(&error, MESSAGE)
+        }
+    })?;
+    // SAFETY: on success Win32 returns two newly owned handles. Only the process
+    // handle is needed for lifecycle checks.
+    let (process, thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(child.hProcess.0),
+            OwnedHandle::from_raw_handle(child.hThread.0),
+        )
+    };
+    drop(thread);
+    Ok(Candidate {
+        pid: child.dwProcessId,
+        process: Process {
+            handle: process,
+            wait_error: None,
+        },
+    })
+}
+
+fn spawn_paths(executable: &Path) -> io::Result<(Vec<u16>, Vec<u16>)> {
+    // The canonical .exe path was validated: no quotes, embedded NUL, or trailing
+    // slash. As in Command, argv[0] is quoted and uses the original path spelling.
+    let mut application: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
+    let quote = u16::from(b'"');
+    let command_line = [quote]
+        .into_iter()
+        .chain(application[..application.len() - 1].iter().copied())
+        .chain([quote, 0])
+        .collect();
+
+    // Match Rust 1.101's from_wide_to_user_path for local drive paths: the
+    // limit includes the verbatim prefix and NUL; only an exact match may lose the prefix.
+    const LEGACY_MAX_PATH: usize = 260;
+    const SEP: u16 = b'\\' as u16;
+    const COLON: u16 = b':' as u16;
+    const VERBATIM_PREFIX: &[u16] = &[SEP, SEP, b'?' as u16, SEP];
+    if application.len() <= LEGACY_MAX_PATH
+        && let Some(dos_path @ [_, COLON, SEP, ..]) = application.strip_prefix(VERBATIM_PREFIX)
+    {
+        // Use the same initial capacity as std to avoid inaccurate size hints for short paths.
+        let mut normalized = [0; 512];
+        // SAFETY: dos_path still ends in NUL, and the separate output buffer is writable.
+        let len =
+            unsafe { GetFullPathNameW(PCWSTR(dos_path.as_ptr()), Some(&mut normalized), None) }
+                as usize;
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // A required capacity larger than the buffer also cannot be an exact match.
+        if len == dos_path.len() - 1 && normalized[..len] == dos_path[..len] {
+            application = dos_path.to_vec();
+        }
+    }
+    Ok((application, command_line))
+}
+
+fn open_null(access: u32) -> Result<OwnedHandle, Error> {
+    let security = SECURITY_ATTRIBUTES {
+        nLength: mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        bInheritHandle: true.into(),
+        ..Default::default()
+    };
+    // SAFETY: the device name and initialized security attributes live through the call.
+    owned(unsafe {
+        CreateFileW(
+            w!(r"\\.\NUL"),
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Some(&security),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    })
+}
+
+struct ProcessAttributes(Vec<usize>);
+
+impl ProcessAttributes {
+    fn new() -> Result<Self, Error> {
+        let mut bytes = 0;
+        // SAFETY: a null list queries the required byte count and is expected to fail.
+        let sizing = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut bytes) };
+        if let Err(error) = sizing
+            && error.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+        {
+            return Err(error);
+        }
+        // Use pointer-aligned storage for the opaque Win32 list.
+        let mut buffer = vec![0usize; bytes.div_ceil(mem::size_of::<usize>())];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
+        // SAFETY: the writable buffer has the queried size and is initialized in place.
+        unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut bytes) }?;
+        Ok(Self(buffer))
+    }
+
+    fn as_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.0.as_mut_ptr().cast())
+    }
+}
+
+impl Drop for ProcessAttributes {
+    fn drop(&mut self) {
+        // SAFETY: construction succeeds only for an initialized list, and the
+        // backing buffer is still live.
+        unsafe { DeleteProcThreadAttributeList(self.as_ptr()) };
     }
 }
 
@@ -456,4 +635,51 @@ fn io_failure(error: &io::Error, message: &str) -> Failure {
             None => message.into(),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_spawn_paths(executable: &str, expected_application: &str) {
+        let (application, command_line) = spawn_paths(Path::new(executable)).unwrap();
+        assert_eq!(
+            application,
+            expected_application
+                .encode_utf16()
+                .chain([0])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            command_line,
+            format!("\"{executable}\"")
+                .encode_utf16()
+                .chain([0])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn short_executable_drops_prefix_only_for_application_name() {
+        assert_spawn_paths(r"\\?\C:\Тест папка\helper.exe", r"C:\Тест папка\helper.exe");
+    }
+
+    #[test]
+    fn executable_prefix_removal_counts_utf16_including_prefix_and_nul() {
+        let dos_path = format!(r"C:\{} 🚀.exe", "a".repeat(245));
+        let at_limit = format!(r"\\?\{dos_path}");
+        assert_eq!(at_limit.encode_utf16().count() + 1, 260);
+        assert_spawn_paths(&at_limit, &dos_path);
+
+        let over_limit = format!(r"\\?\C:\{} 🚀.exe", "a".repeat(246));
+        assert_eq!(over_limit.encode_utf16().count() + 1, 261);
+        assert_spawn_paths(&over_limit, &over_limit);
+    }
+
+    #[test]
+    fn non_equivalent_dos_path_keeps_verbatim_prefix() {
+        // GetFullPathNameW replaces the slash without changing the length.
+        let executable = r"\\?\C:\Apps/tools\helper.exe";
+        assert_spawn_paths(executable, executable);
+    }
 }
