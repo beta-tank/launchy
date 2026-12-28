@@ -45,6 +45,7 @@ use windows::{
 };
 
 const EXE_NAME: &str = "launchy-helper.exe";
+const CONTROL_DIR: &str = "LAUNCHY_TEST_HELPER_DIR";
 const CLI_TIMEOUT: Duration = Duration::from_secs(25);
 pub const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(20);
@@ -65,7 +66,7 @@ pub enum Mode {
 }
 
 pub struct Fixture {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     pub exe: PathBuf,
     image: PathBuf,
 }
@@ -93,33 +94,50 @@ impl Fixture {
             Mode::Refuse => "refuse",
             Mode::NoWindow => "no-window",
         };
-        fs::write(parent.join("mode"), value)?;
-        Ok(Self {
-            _dir: dir,
-            exe,
-            image,
-        })
+        // Keep the control files outside the long EXE path. Pass the exact
+        // same directory to the manual helper and through the CLI to its child.
+        fs::write(dir.path().join("mode"), value)?;
+        Ok(Self { dir, exe, image })
     }
 
     pub fn dir(&self) -> &Path {
-        self.exe.parent().expect("helper has a parent")
+        self.dir.path()
     }
 
     pub fn spawn(&self) -> io::Result<OwnedHelper> {
-        Self::spawn_manual(&self.exe)
+        self.spawn_manual(&self.exe)
     }
 
-    fn spawn_manual(path: &Path) -> io::Result<OwnedHelper> {
-        let child = Command::new(path).stdin(Stdio::null()).spawn()?;
+    fn spawn_manual(&self, path: &Path) -> io::Result<OwnedHelper> {
+        let child = Command::new(path)
+            .env(CONTROL_DIR, self.dir())
+            .stdin(Stdio::null())
+            .spawn()?;
         Ok(OwnedHelper(child))
+    }
+
+    pub fn cli_output(&self, command: &mut Command) -> io::Result<Output> {
+        let output = cli_output(command.env(CONTROL_DIR, self.dir()));
+        if !matches!(&output, Ok(out) if out.status.success())
+            && let Ok(entries) = fs::read_dir(self.dir())
+        {
+            // A helper can fail before the CLI sees a window. Its stderr is NUL.
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "error") {
+                    eprintln!("{:?}: {:?}", entry.file_name(), fs::read_to_string(path));
+                }
+            }
+        }
+        output
     }
 
     /// Compare the module path and argv seen inside each ready helper with
     /// Rust's Command given the same canonical executable as Launchy.
     pub fn compare_with_command(&self, pids: &[u32]) -> io::Result<OwnedHelper> {
-        let reference = Self::spawn_manual(&self.image)?;
+        let mut reference = self.spawn_manual(&self.image)?;
         let pid = reference.0.id();
-        wait_for_file(&self.ready(pid), Instant::now() + READY_TIMEOUT)?;
+        self.wait_ready(pid, || reference.0.try_wait())?;
         let expected = fs::read_to_string(self.started(pid))?;
         for &child in pids {
             assert_eq!(
@@ -129,6 +147,36 @@ impl Fixture {
             );
         }
         Ok(reference)
+    }
+
+    pub fn wait_ready<T: std::fmt::Debug>(
+        &self,
+        pid: u32,
+        mut status: impl FnMut() -> io::Result<Option<T>>,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        let ready = self.ready(pid);
+        loop {
+            let exit = status()?;
+            if exit.is_some() || Instant::now() >= deadline {
+                let started = fs::read_to_string(self.started(pid));
+                let error = fs::read_to_string(self.dir().join(format!("{pid}.error")));
+                return Err(io::Error::new(
+                    if exit.is_some() {
+                        io::ErrorKind::Other
+                    } else {
+                        io::ErrorKind::TimedOut
+                    },
+                    format!(
+                        "helper {pid} not ready: exit={exit:?}, started={started:?}, error={error:?}"
+                    ),
+                ));
+            }
+            if marker_exists(&ready)? {
+                return Ok(());
+            }
+            thread::sleep(POLL);
+        }
     }
 
     pub fn ready(&self, pid: u32) -> PathBuf {
@@ -283,7 +331,7 @@ impl Drop for OwnedHelper {
 
 /// Give the CLI nonempty stdin and a separate inheritable pipe. A launched
 /// helper must see EOF on stdin and must not keep the unrelated pipe open.
-pub fn cli_output(command: &mut Command) -> io::Result<Output> {
+fn cli_output(command: &mut Command) -> io::Result<Output> {
     let deadline = Instant::now() + CLI_TIMEOUT;
     let (stdin, mut input) = io::pipe()?;
     input.write_all(b"CLI input")?;
@@ -435,9 +483,24 @@ fn wait_for_child(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus
     }
 }
 
+fn marker_exists(path: &Path) -> io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("expected file: {}", path.display()),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("checking {}: {error}", path.display()),
+        )),
+    }
+}
+
 pub fn wait_for_file(path: &Path, deadline: Instant) -> io::Result<()> {
     while Instant::now() < deadline {
-        if path.is_file() {
+        if marker_exists(path)? {
             return Ok(());
         }
         thread::sleep(POLL);
@@ -458,7 +521,16 @@ pub fn run_if_helper() -> bool {
     {
         return false;
     }
-    run_helper(&exe).expect("helper failed");
+    let dir = std::env::var_os(CONTROL_DIR)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| exe.parent().expect("helper has a parent").to_owned());
+    if let Err(error) = run_helper(&exe, &dir) {
+        let _ = fs::write(
+            dir.join(format!("{}.error", std::process::id())),
+            format!("{error:?}"),
+        );
+        panic!("helper failed: {error}");
+    }
     true
 }
 
@@ -483,8 +555,7 @@ unsafe extern "system" fn window_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn run_helper(exe: &Path) -> io::Result<()> {
-    let dir = exe.parent().expect("helper has a parent");
+fn run_helper(exe: &Path, dir: &Path) -> io::Result<()> {
     let mode = fs::read_to_string(dir.join("mode"))?;
     if !matches!(mode.as_str(), "normal" | "delayed" | "refuse" | "no-window") {
         return Err(io::Error::new(
@@ -514,8 +585,14 @@ fn run_helper(exe: &Path) -> io::Result<()> {
         stderr.flush()?;
     }
     let args = std::env::args_os().collect::<Vec<_>>();
-    assert_eq!(args.len(), 1, "helper should receive only argv[0]");
-    assert_eq!(io::stdin().read(&mut [0])?, 0, "helper inherited CLI input");
+    if args.len() != 1 {
+        return Err(io::Error::other(format!(
+            "expected only argv[0], got {args:?}"
+        )));
+    }
+    if io::stdin().read(&mut [0])? != 0 {
+        return Err(io::Error::other("helper inherited CLI input"));
+    }
     fs::write(
         dir.join(format!("{pid}.started")),
         format!("{exe:?} {args:?}"),

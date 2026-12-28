@@ -1,18 +1,18 @@
 # Состояние исполнения Launchy Preview
 
-Чекпоинт 28.12.2026: ветка `agent/launchy-preview`, база исправления `fde01417445c04947dffc37e3e796dcf89f1a6ca`. Владелец отправил первую реализацию и workflow. Пользовательский untracked `opencode.json` не относится к реализации.
+Чекпоинт 28.12.2026: ветка `agent/launchy-preview`, база исправления `69709ccf65de2b44ab0a5f0c8bc8fac532da306a`. Владелец отправил исправление наследования каналов. Пользовательский untracked `opencode.json` не относится к реализации.
 
 | Этап | Локально | Windows CI | Доказательства / остаток |
 |---|---|---|---|
 | 00 | PASS | PASS | MCP: `beta-tank`, ветка, workflow, задания, логи и скачивание артефакта подтверждены |
 | 01 | PASS | PENDING | fmt, Linux/MSVC Clippy и L/G/V прошли; нативная линковка и ZIP ожидают W |
-| 02 | PASS | PENDING | A1 8/8, ревью COM/ABI выполнено; A2 только проверка типов; A3 `SKIP: hardware` |
-| 03 | PASS | PENDING | Core 10/10, C1–C4 и независимое ревью Shutdown |
-| 04 | PASS | PENDING | Store 12/12, CLI 7/7, пример `docs/config.md`; повторное ревью замены выполнено, Windows S2 ожидает W |
-| 05 | PASS | BLOCKED | P1 9/9; в W на `fde0141` первый `launch` в K2 не закрывает канал stdout. Исправление прошло кросс-проверку, нужен новый W |
-| 06 | PASS | PENDING | V1 1/1, 44 PNG обеих тем при 100%/150%, лично просмотрены выборки; ревью UI прошло |
-| 07 | PASS | PENDING | G 11/11, включая U1–U4 и E1 с CLI `show`; повтор E1 на W |
-| 08 | BLOCKED | BLOCKED | [Прогон №1](https://github.com/beta-tank/launchy/actions/runs/52236536708): Linux PASS, Windows FAIL, до release и ZIP не дошёл |
+| 02 | PASS | PASS | A1 8/8, A2 на Windows Server 2025 без записи; A3 `SKIP: hardware` |
+| 03 | PASS | PASS | Core 10/10, C1–C4 и независимое ревью Shutdown |
+| 04 | PASS | PASS | Store 12/12 локально и 13/13 на Windows, включая S2; CLI 7/7 |
+| 05 | PASS | BLOCKED | P1, Win32 paths и P2 window probe прошли. K2 дошёл до `.ready` на длинном пути; P3 не достигнут |
+| 06 | PASS | PASS | V1 1/1 на Linux, 44 PNG обеих тем; Windows GUI-тесты прошли, внешний вид на Windows 11 не проверен |
+| 07 | PASS | PASS | G 11/11, включая U1–U4 и E1 с CLI `show` на обеих ОС |
+| 08 | BLOCKED | BLOCKED | [Прогон №2](https://github.com/beta-tank/launchy/actions/runs/52272857331): Linux PASS, Windows FAIL, до release и ZIP не дошёл |
 
 `TODO` → `IN PROGRESS` → `PASS` либо `BLOCKED` с причиной. `PENDING` — ждём внешний результат. `SKIP` — только для условной проверки с объяснением; не засчитывать как PASS. Допустимо подтвердить несколько этапов одним прогоном CI на содержащей их ревизии.
 
@@ -20,15 +20,13 @@
 
 **Разрешения на запись в GitHub:** владелец разрешил создать локальную ветку `agent/launchy-preview`, push делает сам по готовности. Внешних записей нет.
 
-Для второго прогона с `fde0141` владелец может отправить только девять исправленных файлов:
+Для третьего прогона с `69709cc` владелец может отправить четыре изменённых файла:
 
 ```sh
 git diff --check
-git commit -m "Isolate Windows child handles and improve K2 diagnostics" -- \
-  .github/workflows/ci.yml crates/launchy-cli/tests/windows_e2e.rs \
-  crates/launchy-windows/src/process/win32.rs crates/launchy-windows/tests/helper/mod.rs \
-  scripts/check_ci.py scripts/test_check_ci.py \
-  plans/CONTRACTS.md plans/RESUME.md plans/STATUS.md
+git commit -m "Separate K2 helper signals from long EXE paths and run P3 independently" -- \
+  crates/launchy-cli/tests/windows_e2e.rs crates/launchy-windows/tests/helper/mod.rs \
+  plans/RESUME.md plans/STATUS.md
 git push origin agent/launchy-preview
 ```
 
@@ -36,11 +34,17 @@ git push origin agent/launchy-preview
 
 ## Передача в новую сессию
 
-1. **Проверить отправку владельцем.** Сверить локальный и удалённый HEAD и `actions_list` по `agent/launchy-preview`. Все три замечания предыдущего ревью обработаны в рабочем дереве. Пока на сервере только `fde0141`, исправления недоступны Actions. Старый прогон не перезапускать.
+1. **Проверить отправку владельцем.** Сверить локальный и удалённый HEAD и `actions_list` по `agent/launchy-preview`. Нужен SHA с исправлением поверх `69709cc`. Старые прогоны не перезапускать. При повторном отказе `wait_ready` проверить код выхода, `.started` и `.error`. Если процесса с окном достаточно для `Done`, но запуск helper не подтверждён, выяснить, какое окно видит адаптер.
 2. **Проверить новые тесты.** В W ожидаются минимум 62 успешных libtest (включая три `process::win32::tests`), один ignored A3 и четыре обязательных маркера из `scripts/check_ci.py`. В K2 обычного и распакованного CLI проверить `P2 EXE paths passed: Unicode, junction, long`: для каждого пути helper сравнивает `current_exe()` и аргументы с результатом запуска через Rust `Command` с каноническим путём.
 3. **Подтвердить нативный результат после push владельца.** При правках повторить затронутые локальные проверки. По новому прогону сверить checkout SHA обоих заданий, реальные логи и отсутствие неожиданных пропусков. На Windows обязательны A2 (оба направления и активация policy без записи), P2/P3, K2, Windows S2, E1, сборка обоих release EXE и K2 из распакованного CLI. Скачать `preview-<SHA>` через MCP и сверить комплект и SHA-256 ZIP с `.sha256` и `report.txt`. Старый прогон `52236536708` относится только к `fde0141`. A3 остаётся `SKIP: hardware`, реальное переключение звука в CI запрещено. Интерактивные фокус, DPI, системный диалог и внешний вид Windows 11 остаются условными.
 
 ## Журнал
+
+28.12.2026 · Ведущий, `69709cc` + исправление оснастки K2: `cargo test --locked --workspace --no-fail-fast --features visual-tests` Linux 58 passed, 0 failed, 0 ignored, `check_ci.check` подтвердил журнал и 44 кадра. fmt, Clippy workspace `--all-targets -- -D warnings` Linux с/без `visual-tests` и MSVC, MSVC check CLI/Windows `--all-targets`, Python unittest 21/21, `git diff --check` прошли. В `git commit --dry-run` четыре файла из инструкции.
+
+28.12.2026 · Исправление поверх `69709cc`. `pro` проверил гипотезу о разных формах пути: наличие 8.3-алиаса само по себе не доказывает причину. Ведущий вынес `mode` и маркеры из длинного каталога в корень фикстуры, передаваемый тестовым процессам через окружение. Путь EXE по-прежнему длиннее 260 единиц UTF-16; проверка сравнения с `Command`, дедлайны и Shutdown сохранены. Ожидание сообщает ошибки метаданных и досрочное завершение; P3 запускается и при панике K2. После независимого ревью `pro` возвращён резервный путь для запуска вручную, ошибки argv/stdin передаются через `.error`, при двух сбоях пробрасывается первый. На временной Linux-оснастке проверены готовность, неверный тип маркера, досрочный выход и тайм-аут. Нативное подтверждение исправления ожидает следующий push.
+
+28.12.2026 · [Push №2](https://github.com/beta-tank/launchy/actions/runs/52272857331), `69709ccf65de2b44ab0a5f0c8bc8fac532da306a`. MCP: SHA совпал с локальным HEAD и checkout обоих заданий, прочитаны оба лога. [Linux](https://github.com/beta-tank/launchy/actions/runs/52272857331/job/161653881956), Ubuntu 24.04.5: Python 21/21, Rust 58/58, в скачанном [frames](https://github.com/beta-tank/launchy/actions/runs/52272857331/artifacts/18039948950) 44 разных имени непустых PNG. [Windows](https://github.com/beta-tank/launchy/actions/runs/52272857331/job/161659252133), Server 2025 Datacenter 10.0.26100, `windows-2025-vs2026` 20261213.340.1: Clippy PASS, libtest 62 passed, 0 failed, 1 ignored (A3), 0 filtered, включая A2, S2, E1 и три проверки Win32-путей. `P2 window probe passed`. Единственный отказ — отдельная цель `windows_e2e`, строка 191. Короткий путь и junction, закрытие и повторный Shutdown прошли. На длинном пути CLI вернул `Done`, обнаружен один процесс, за 15 с не найден `.ready`. Старой ошибки stdout нет. P3, валидация журнала W, release и ZIP пропущены из-за сбоя.
 
 28.12.2026 · Повторное независимое ревью теста `pro`: сигнатура и параметры `SetHandleInformation` корректны. По замечаниям ведущий закрыл родительскую копию дескриптора сразу после spawn, сделал проверку stdin безусловной (у контрольных запусков `Stdio::null()`), разделил дедлайны подготовки P3 и ожидания выхода первого окна при Shutdown. После правок повторены fmt, обе Linux Clippy, MSVC check и Clippy, workspace Linux 58/58 с проверкой журнала и кадров, временные тесты тайм-аутов и утечек трёх каналов. Результата нативного прогона этих изменений ещё нет.
 

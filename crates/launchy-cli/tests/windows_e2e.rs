@@ -7,9 +7,21 @@ fn main() {}
 
 #[cfg(windows)]
 fn main() {
-    use helper::{
-        Fixture, Mode, READY_TIMEOUT, bounded_output, cli_output, run_if_helper, wait_for_file,
-    };
+    if helper::run_if_helper() {
+        return;
+    }
+    // This target has no libtest harness. Still exercise P3 after a K2 failure
+    // and propagate the original panic so neither failure can be ignored.
+    let launch = std::panic::catch_unwind(k2);
+    let windows = std::panic::catch_unwind(p3);
+    if let Err(error) = launch.and(windows) {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[cfg(windows)]
+fn k2() {
+    use helper::{Fixture, Mode, READY_TIMEOUT, bounded_output, wait_for_file};
     use launchy_core::{Action, Direction, IfRunning, Processes, Profile, Wait};
     use launchy_store::{Config, Store};
     use launchy_windows::WindowsProcesses;
@@ -20,9 +32,6 @@ fn main() {
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
-    if run_if_helper() {
-        return;
-    }
     let packaged = std::env::var_os("LAUNCHY_PACKAGED_CLI");
     let cli = packaged
         .as_deref()
@@ -64,20 +73,23 @@ fn main() {
         .unwrap();
     let shutdown_step = profile.shutdown[0].id;
     let invoke = |target: &Fixture, cmd: &str, expected: &str| {
-        let out = cli_output(
-            Command::new(cli)
-                .args([cmd, &profile.id.to_string()])
-                .env("LOCALAPPDATA", root.path()),
-        )
-        .unwrap_or_else(|error| {
-            let target_pids = target.processes().map(|processes| {
-                processes
-                    .into_iter()
-                    .map(|process| process.pid)
-                    .collect::<Vec<_>>()
+        let out = target
+            .cli_output(
+                Command::new(cli)
+                    .args([cmd, &profile.id.to_string()])
+                    .env("LOCALAPPDATA", root.path()),
+            )
+            .unwrap_or_else(|error| {
+                let target_pids = target.processes().map(|processes| {
+                    processes
+                        .into_iter()
+                        .map(|process| process.pid)
+                        .collect::<Vec<_>>()
+                });
+                panic!(
+                    "{cmd} (expecting {expected}): {error}; target helper PIDs: {target_pids:?}"
+                );
             });
-            panic!("{cmd} (expecting {expected}): {error}; target helper PIDs: {target_pids:?}");
-        });
         assert!(out.status.success(), "{cmd}: {out:?}");
         assert!(
             out.stderr.is_empty(),
@@ -128,8 +140,8 @@ fn main() {
     let mut running = target.processes().unwrap();
     assert_eq!(running.len(), 1);
     let first = running.pop().unwrap();
+    target.wait_ready(first.pid, || first.exit_code()).unwrap();
     assert_eq!(pids(), [first.pid]);
-    wait_for_file(&target.ready(first.pid), deadline()).unwrap();
     assert_eq!(first.exit_code().unwrap(), None);
     let mut set_target = |path, if_running| {
         config.profiles[0]
@@ -150,12 +162,14 @@ fn main() {
         .into_iter()
         .find(|process| process.pid != first.pid)
         .unwrap();
+    target
+        .wait_ready(second.pid, || second.exit_code())
+        .unwrap();
     let mut started = pids();
     started.sort_unstable();
     let mut expected = [first.pid, second.pid];
     expected.sort_unstable();
     assert_eq!(started, expected);
-    wait_for_file(&target.ready(second.pid), deadline()).unwrap();
     assert_eq!(first.exit_code().unwrap(), None);
     assert_eq!(second.exit_code().unwrap(), None);
     let mut manual = target
@@ -179,6 +193,7 @@ fn main() {
     invoke(&target, "shutdown", "AlreadySatisfied");
     assert!(bystander.0.try_wait().unwrap().is_none());
     drop(bystander);
+    println!("K2 short Unicode path and junction passed");
 
     let long = Fixture::long_path().unwrap();
     let long_path = long.exe.to_str().unwrap();
@@ -188,7 +203,8 @@ fn main() {
     let running = long.processes().unwrap();
     assert_eq!(running.len(), 1);
     let child = &running[0];
-    wait_for_file(&long.ready(child.pid), deadline()).unwrap();
+    assert_ne!(long.ready(child.pid).parent(), long.exe.parent());
+    long.wait_ready(child.pid, || child.exit_code()).unwrap();
     let mut reference = long.compare_with_command(&[child.pid]).unwrap();
     invoke(&long, "shutdown", "Done");
     assert_eq!(child.exit_code().unwrap(), Some(0));
@@ -198,7 +214,6 @@ fn main() {
     if packaged.is_some() {
         println!("Packaged K2 passed: {}", Path::new(cli).display());
     }
-    p3();
 }
 
 #[cfg(windows)]
