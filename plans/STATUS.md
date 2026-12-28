@@ -1,6 +1,6 @@
 # Состояние исполнения Launchy Preview
 
-Чекпоинт 28.12.2026: ветка `agent/launchy-preview`, база исправления `69709ccf65de2b44ab0a5f0c8bc8fac532da306a`. Владелец отправил исправление наследования каналов. Пользовательский untracked `opencode.json` не относится к реализации.
+Чекпоинт 28.12.2026: ветка `agent/launchy-preview`, база исправления `f39201b7b4e9b6212ecf549ac6c152bddd0f07b0`. Владелец отправил изменения сигналов готовности helper. Пользовательский untracked `opencode.json` не относится к реализации.
 
 | Этап | Локально | Windows CI | Доказательства / остаток |
 |---|---|---|---|
@@ -9,10 +9,10 @@
 | 02 | PASS | PASS | A1 8/8, A2 на Windows Server 2025 без записи; A3 `SKIP: hardware` |
 | 03 | PASS | PASS | Core 10/10, C1–C4 и независимое ревью Shutdown |
 | 04 | PASS | PASS | Store 12/12 локально и 13/13 на Windows, включая S2; CLI 7/7 |
-| 05 | PASS | BLOCKED | P1, Win32 paths и P2 window probe прошли. K2 дошёл до `.ready` на длинном пути; P3 не достигнут |
+| 05 | PASS | BLOCKED | P1, Win32 paths, P2 window probe, короткий K2 и P3 прошли. На длинном пути helper завершился с кодом 1653 |
 | 06 | PASS | PASS | V1 1/1 на Linux, 44 PNG обеих тем; Windows GUI-тесты прошли, внешний вид на Windows 11 не проверен |
 | 07 | PASS | PASS | G 11/11, включая U1–U4 и E1 с CLI `show` на обеих ОС |
-| 08 | BLOCKED | BLOCKED | [Прогон №2](https://github.com/beta-tank/launchy/actions/runs/52272857331): Linux PASS, Windows FAIL, до release и ZIP не дошёл |
+| 08 | BLOCKED | BLOCKED | [Прогон №3](https://github.com/beta-tank/launchy/actions/runs/52277524739): Linux PASS, Windows FAIL, до release и ZIP не дошёл |
 
 `TODO` → `IN PROGRESS` → `PASS` либо `BLOCKED` с причиной. `PENDING` — ждём внешний результат. `SKIP` — только для условной проверки с объяснением; не засчитывать как PASS. Допустимо подтвердить несколько этапов одним прогоном CI на содержащей их ревизии.
 
@@ -20,11 +20,12 @@
 
 **Разрешения на запись в GitHub:** владелец разрешил создать локальную ветку `agent/launchy-preview`, push делает сам по готовности. Внешних записей нет.
 
-Для третьего прогона с `69709cc` владелец может отправить четыре изменённых файла:
+Для четвёртого прогона с `f39201b` владелец может отправить пять изменённых файлов:
 
 ```sh
 git diff --check
-git commit -m "Separate K2 helper signals from long EXE paths and run P3 independently" -- \
+git commit -m "Run Linux and Windows in parallel and isolate the long-path helper window" -- \
+  .github/workflows/ci.yml \
   crates/launchy-cli/tests/windows_e2e.rs crates/launchy-windows/tests/helper/mod.rs \
   plans/RESUME.md plans/STATUS.md
 git push origin agent/launchy-preview
@@ -34,11 +35,19 @@ git push origin agent/launchy-preview
 
 ## Передача в новую сессию
 
-1. **Проверить отправку владельцем.** Сверить локальный и удалённый HEAD и `actions_list` по `agent/launchy-preview`. Нужен SHA с исправлением поверх `69709cc`. Старые прогоны не перезапускать. При повторном отказе `wait_ready` проверить код выхода, `.started` и `.error`. Если процесса с окном достаточно для `Done`, но запуск helper не подтверждён, выяснить, какое окно видит адаптер.
+1. **Проверить отправку владельцем.** Сверить локальный и удалённый HEAD и `actions_list` по `agent/launchy-preview`. Нужен SHA с исправлением поверх `f39201b`. Старые прогоны не перезапускать. После push Linux и Windows должны стартовать независимо. `preview` ждёт успеха обеих ОС, забирает `windows-build-<SHA>-<attempt>` по ID, повторно проверяет журнал W, затем собирает и проверяет ZIP. Сверить SHA во всех трёх заданиях.
 2. **Проверить новые тесты.** В W ожидаются минимум 62 успешных libtest (включая три `process::win32::tests`), один ignored A3 и четыре обязательных маркера из `scripts/check_ci.py`. В K2 обычного и распакованного CLI проверить `P2 EXE paths passed: Unicode, junction, long`: для каждого пути helper сравнивает `current_exe()` и аргументы с результатом запуска через Rust `Command` с каноническим путём.
-3. **Подтвердить нативный результат после push владельца.** При правках повторить затронутые локальные проверки. По новому прогону сверить checkout SHA обоих заданий, реальные логи и отсутствие неожиданных пропусков. На Windows обязательны A2 (оба направления и активация policy без записи), P2/P3, K2, Windows S2, E1, сборка обоих release EXE и K2 из распакованного CLI. Скачать `preview-<SHA>` через MCP и сверить комплект и SHA-256 ZIP с `.sha256` и `report.txt`. Старый прогон `52236536708` относится только к `fde0141`. A3 остаётся `SKIP: hardware`, реальное переключение звука в CI запрещено. Интерактивные фокус, DPI, системный диалог и внешний вид Windows 11 остаются условными.
+3. **Подтвердить нативный результат.** Если снова будет 1653, проверить `.phase`, `.ready`, `.started`, `.error` и код выхода. Не считать `Done` проверкой стабильности приложения. На Windows обязательны A2 (оба направления и активация policy без записи), P2/P3, K2, Windows S2, E1, сборка обоих release EXE и K2 из распакованного CLI. Скачать `preview-<SHA>` через MCP и сверить комплект и SHA-256 ZIP с `.sha256` и `report.txt`. A3 остаётся `SKIP: hardware`, реальное переключение звука в CI запрещено. Интерактивные фокус, DPI, системный диалог и внешний вид Windows 11 остаются условными.
 
 ## Журнал
+
+28.12.2026 · Ведущий, `f39201b` с локальными изменениями: fmt, MSVC check CLI/Windows, Clippy workspace `--all-targets -- -D warnings` Linux с/без `visual-tests` и MSVC, `cargo test --locked --workspace --no-fail-fast --features visual-tests` Linux 58/58, `check_ci.check` с 44 PNG, Python unittest 21/21, actionlint, синтаксис PowerShell и `git diff --check` прошли. Проверены граф зависимостей workflow, локальная выборка 19 входов упаковки и их распаковка с сохранением структуры. Повторена PowerShell-фикстура на Linux (успех и четыре ожидаемых отказа). Реальная передача данных между заданиями и проверка окна требуют CI.
+
+28.12.2026 · Исправление на `f39201b`. По просьбе владельца ведущий разделил CI на независимые `linux` и `windows` и задание `preview` с `needs: [linux, windows]`. Успешная сборка Windows передаёт только журнал, два EXE и шейдеры. Этот промежуточный артефакт доступен отдельно, в том числе если Linux упадёт. Итоговый ZIP публикуется только после проверок обеих ОС и упаковки. `main` сверил варианты передачи; ведущий подтвердил SHA `actions/download-artifact` v8.0.2 по тегу. После ревью `pro` оставлен общий срок хранения артефактов для частичного повтора CI.
+
+28.12.2026 · `pro` подтвердил, что код 1653 соответствует `ERROR_FAIL_FAST_EXCEPTION`; точная причина без стека неизвестна. Ведущий выбрал для длинного EXE видимое окно `WS_POPUP` без владельца с `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, чтобы исключить активацию и участие в панели задач. `Wait::Window`, проверка аргументов с `Command`, Shutdown двух экземпляров, `WM_CLOSE` и `WM_DESTROY` сохранены. Остальные сценарии используют прежнее окно. Добавлен вывод последней фазы при сбоях, включая ранний выход. Производственный адаптер не менялся. Результат зависит от следующего прогона Windows.
+
+28.12.2026 · [Push №3](https://github.com/beta-tank/launchy/actions/runs/52277524739), `f39201b7b4e9b6212ecf549ac6c152bddd0f07b0`. По MCP проверены SHA обоих checkout и оба лога. [Linux](https://github.com/beta-tank/launchy/actions/runs/52277524739/job/161669355626) Ubuntu 24.04.5: Python 21/21, Rust 58/58, [frames](https://github.com/beta-tank/launchy/actions/runs/52277524739/artifacts/18042423051). [Windows](https://github.com/beta-tank/launchy/actions/runs/52277524739/job/161674612838) Server 2025 Datacenter 10.0.26100, `windows-2025-vs2026` 20261213.340.1: Clippy PASS, libtest 62 passed, 0 failed, 1 ignored (A3), 0 filtered; `P2 window probe passed`, `K2 short Unicode path and junction passed`, `P3 passed`. Единственный отказ в `windows_e2e.rs:207`: на длинном пути после `Done` helper завершился с 1653, `.started` содержит правильные `exe` и `argv[0]`, `.error` отсутствует. Гипотеза, что причиной тайм-аута было чтение `.ready` через 8.3-путь, не подтвердилась. До release и ZIP не дошёл.
 
 28.12.2026 · Ведущий, `69709cc` + исправление оснастки K2: `cargo test --locked --workspace --no-fail-fast --features visual-tests` Linux 58 passed, 0 failed, 0 ignored, `check_ci.check` подтвердил журнал и 44 кадра. fmt, Clippy workspace `--all-targets -- -D warnings` Linux с/без `visual-tests` и MSVC, MSVC check CLI/Windows `--all-targets`, Python unittest 21/21, `git diff --check` прошли. В `git commit --dry-run` четыре файла из инструкции.
 

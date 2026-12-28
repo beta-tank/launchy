@@ -8,7 +8,7 @@ use std::{
     io::{self, Read, Write},
     mem,
     os::windows::{
-        ffi::OsStringExt,
+        ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
@@ -118,18 +118,26 @@ impl Fixture {
 
     pub fn cli_output(&self, command: &mut Command) -> io::Result<Output> {
         let output = cli_output(command.env(CONTROL_DIR, self.dir()));
-        if !matches!(&output, Ok(out) if out.status.success())
-            && let Ok(entries) = fs::read_dir(self.dir())
-        {
-            // A helper can fail before the CLI sees a window. Its stderr is NUL.
+        if !matches!(&output, Ok(out) if out.status.success()) {
+            self.log_diagnostics();
+        }
+        output
+    }
+
+    pub fn log_diagnostics(&self) {
+        // Fail-fast can end a helper without an error file, even before the
+        // CLI sees a window. Its stderr is NUL, so include the last phase.
+        if let Ok(entries) = fs::read_dir(self.dir()) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().is_some_and(|ext| ext == "error") {
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext == "error" || ext == "phase")
+                {
                     eprintln!("{:?}: {:?}", entry.file_name(), fs::read_to_string(path));
                 }
             }
         }
-        output
     }
 
     /// Compare the module path and argv seen inside each ready helper with
@@ -161,6 +169,7 @@ impl Fixture {
             if exit.is_some() || Instant::now() >= deadline {
                 let started = fs::read_to_string(self.started(pid));
                 let error = fs::read_to_string(self.dir().join(format!("{pid}.error")));
+                let phase = fs::read_to_string(self.dir().join(format!("{pid}.phase")));
                 return Err(io::Error::new(
                     if exit.is_some() {
                         io::ErrorKind::Other
@@ -168,7 +177,8 @@ impl Fixture {
                         io::ErrorKind::TimedOut
                     },
                     format!(
-                        "helper {pid} not ready: exit={exit:?}, started={started:?}, error={error:?}"
+                        "helper {pid} not ready: exit={exit:?}, phase={phase:?}, ready={:?}, started={started:?}, error={error:?}",
+                        marker_exists(&ready)
                     ),
                 ));
             }
@@ -602,6 +612,17 @@ fn run_helper(exe: &Path, dir: &Path) -> io::Result<()> {
         if mode == "delayed" {
             wait_for_file(&dir.join("show"), start + Duration::from_secs(15))?;
         }
+        // For long images keep the visible, unowned top-level window out of
+        // taskbar and focus handling. The same message loop must still handle
+        // WM_CLOSE and WM_DESTROY for both Launchy and Command launches.
+        let long_path = exe.as_os_str().encode_wide().count() > 260;
+        let (extended, style) = if long_path {
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP | WS_VISIBLE)
+        } else {
+            (WINDOW_EX_STYLE::default(), WS_OVERLAPPEDWINDOW | WS_VISIBLE)
+        };
+        let phase = |name: &str| fs::write(dir.join(format!("{pid}.phase")), name);
+        phase("RegisterClassW")?;
         // SAFETY: The class name is static, the callback has the Win32 ABI,
         // and the class structure lives through registration. This process owns
         // the resulting window and pumps its messages on this same thread.
@@ -616,11 +637,12 @@ fn run_helper(exe: &Path, dir: &Path) -> io::Result<()> {
             if RegisterClassW(&class) == 0 {
                 return Err(io::Error::other("RegisterClassW failed"));
             }
+            phase("CreateWindowExW")?;
             let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
+                extended,
                 w!("LaunchyTestHelperWindow"),
                 w!("Launchy test helper"),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                style,
                 0,
                 0,
                 240,
@@ -633,6 +655,7 @@ fn run_helper(exe: &Path, dir: &Path) -> io::Result<()> {
             .map_err(io::Error::other)?;
             window = Some(hwnd);
         }
+        phase("window created")?;
     }
     fs::write(dir.join(format!("{pid}.ready")), mode.as_bytes())?;
     let mut close_reported = false;

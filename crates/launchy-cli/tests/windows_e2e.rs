@@ -201,6 +201,9 @@ fn k2() {
     set_target(long_path, IfRunning::Skip);
     invoke(&long, "launch", "Done");
     let running = long.processes().unwrap();
+    if running.len() != 1 {
+        long.log_diagnostics();
+    }
     assert_eq!(running.len(), 1);
     let child = &running[0];
     assert_ne!(long.ready(child.pid).parent(), long.exe.parent());

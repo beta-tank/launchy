@@ -60,10 +60,10 @@ jobs:
           path: target/frames/*.png
           if-no-files-found: error
   windows:
-    needs: linux
-    if: ${{ !cancelled() }}
     runs-on: windows-2025
     timeout-minutes: 110
+    outputs:
+      build-id: ${{ steps.build-files.outputs.artifact-id }}
     defaults:
       run:
         shell: pwsh
@@ -88,13 +88,41 @@ jobs:
           cargo test --locked --workspace --no-fail-fast 2>&1 | Tee-Object -FilePath tests.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - run: python scripts/check_ci.py windows
-      - run: cargo build --locked --release -p launchy-cli -p launchy-ui
-      - if: needs.linux.result == 'success'
+      - name: Build Windows release executables
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -or $revision -ne $env:GITHUB_SHA) { throw "Checkout mismatch" }
+          cargo build --locked --release -p launchy-cli -p launchy-ui
+      - name: Save Windows packaging inputs
+        id: build-files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-build-${{ github.sha }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            tests.log
+            target/release/launchy.exe
+            target/release/launchy-desktop.exe
+            target/release/build/gpui_renderer_d3d11/*/out/*.cso
+  preview:
+    needs: [linux, windows]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *registry
+      - *rust
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # An empty input would download every artifact from this run.
+          artifact-ids: ${{ needs.windows.outputs.build-id || 'missing' }}
+      - run: python scripts/check_ci.py windows
+      - name: Package and test the unpacked preview
+        shell: pwsh
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: ./scripts/package.ps1
-      - if: needs.linux.result == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-${{ github.sha }}
           path: dist/*
