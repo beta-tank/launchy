@@ -19,6 +19,17 @@ def image(subsystem):
 
 
 class PackageTests(unittest.TestCase):
+    @patch.dict("os.environ", GITHUB_REPOSITORY="owner/launchy", GITHUB_SHA="abc123")
+    def test_ci_readme_links_to_the_packaged_revision(self):
+        with TemporaryDirectory() as tmp, patch.object(package, "PROJECT", Path(tmp)):
+            (Path(tmp) / "README.md").write_text(
+                "![Launchy](docs/images/launchy.png) [Guide](AGENTS.md) [Site](https://example.org)"
+            )
+            self.assertEqual(package.packaged_readme(), (
+                b"![Launchy](https://github.com/owner/launchy/raw/abc123/docs/images/launchy.png) "
+                b"[Guide](https://github.com/owner/launchy/blob/abc123/AGENTS.md) [Site](https://example.org)"
+            ))
+
     def test_checked_in_shaders_match_the_pinned_bytecode(self):
         # CI runs Python tests before Cargo has populated the local registry.
         with patch.object(package, "HLSL_SHA256", hashlib.sha256(b"test").hexdigest()):

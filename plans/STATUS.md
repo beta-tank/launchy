@@ -1,6 +1,6 @@
 # Состояние исполнения Launchy Preview
 
-Чекпоинт 28.12.2026: ветка `agent/launchy-preview`. **Preview ready на `7f2d3bd8f5d403e7505afc46583b9881e269816d`**. [Проверенный артефакт](https://github.com/beta-tank/launchy/actions/runs/52281943052/artifacts/18044863998). Локальная миграция CI на кросс-сборку пока ожидает нового прогона. Пользовательский untracked `opencode.json` не относится к реализации.
+Чекпоинт 28.12.2026: ветка `agent/launchy-preview`. **Preview ready на `57d4ef67d5057c92ca394378f0c60e97973eef5e`**. [Проверенный артефакт](https://github.com/beta-tank/launchy/actions/runs/52357265527/artifacts/18077890676). В [прогоне №5](https://github.com/beta-tank/launchy/actions/runs/52357265527) Windows заняла 42 секунды.
 
 | Этап | Локально | Windows CI | Доказательства / остаток |
 |---|---|---|---|
@@ -12,38 +12,25 @@
 | 05 | PASS | PASS | P1, Win32 paths, P2 window probe, K2 с Unicode, junction и длинным путём, P3, K2 из ZIP |
 | 06 | PASS | PASS | V1 1/1 на Linux, 44 PNG обеих тем; Windows GUI-тесты прошли, внешний вид на Windows 11 не проверен |
 | 07 | PASS | PASS | G 11/11, включая U1–U4 и E1 с CLI `show` на обеих ОС |
-| 08 | PASS | PASS | [Прогон №4](https://github.com/beta-tank/launchy/actions/runs/52281943052): Linux, Windows и Preview PASS; SHA-256 сверена |
+| 08 | PASS | PASS | Прогон №5: пять заданий успешны, ранний и проверенный ZIP идентичны, SHA-256 сверена |
 
 `TODO` → `IN PROGRESS` → `PASS` либо `BLOCKED` с причиной. `PENDING` — ждём внешний результат. `SKIP` — только для условной проверки с объяснением; не засчитывать как PASS. Допустимо подтвердить несколько этапов одним прогоном CI на содержащей их ревизии.
 
-**Следующий шаг:** владельцу отправить изменения на `agent/launchy-preview`. Проверить через Actions MCP новый SHA, время Windows, W и соответствие раннего ZIP проверенному. [Промпт для продолжения](RESUME.md).
+**Следующий шаг:** проверить новый CI после добавления документации и ручного выпуска. [Промпт для продолжения](RESUME.md).
 
-**Разрешения на запись в GitHub:** владелец разрешил создать локальную ветку `agent/launchy-preview`, push делает сам по готовности. Внешних записей нет.
-
-Для следующего прогона с `7f2d3bd` (включая 16 DXBC и лицензию):
-
-```sh
-git add -- .github/workflows/ci.yml Cargo.lock README.md \
-  crates/launchy-cli/tests/cli.rs crates/launchy-cli/tests/windows_e2e.rs \
-  crates/launchy-ui/Cargo.toml crates/launchy-ui/tests/interaction.rs \
-  scripts/build-windows.sh scripts/gpui-shaders scripts/package.py scripts/package.ps1 \
-  scripts/test_package.py scripts/check_ci.py scripts/test_check_ci.py \
-  scripts/windows_tests.py scripts/test_windows_tests.py \
-  plans/08-preview.md plans/TESTS.md plans/RESUME.md plans/STATUS.md
-git diff --cached --check
-git commit -m "Cross-build Windows ZIP and native tests on Linux and support local WSL builds"
-git push origin agent/launchy-preview
-```
-
-**Активные поручения:** нет. Нативные проверки новой схемы CI — PENDING.
+**Разрешения на запись в GitHub:** владелец разрешил commit и push для текущей задачи в `agent/launchy-preview`. Локальный `opencode.json` исключён через `.gitignore`. Ручной запуск публикации остаётся за владельцем. Без отдельного указания не создавать тег или Release и не менять другие ветки и настройки.
 
 ## Передача в новую сессию
 
-1. **Сверить push владельца.** Сравнить HEAD, удалённую ветку и `actions_list` по `agent/launchy-preview`. Нужен новый SHA поверх `7f2d3bd`. Не перезапускать старый SHA. `build`, `windows-tests` и `linux` стартуют независимо на Ubuntu. После `build` доступен `windows-x64-unverified-<SHA>-<attempt>` с ZIP и `.sha256`. `windows` получает ранний архив и готовые тесты по ID. Сравнить его длительность с 25:21 в прогоне №4.
+1. **Сверить push.** Сравнить HEAD, удалённую ветку и `actions_list` по `agent/launchy-preview`. Не перезапускать старый SHA. `build`, `windows-tests` и `linux` стартуют независимо на Ubuntu. После `build` доступен `windows-x64-unverified-<SHA>-<attempt>` с ZIP и `.sha256`. `windows` получает ранний архив и готовые тесты по ID. Сравнить его длительность с 25:21 в прогоне №4.
 2. **Сверить W.** В логе 23 успешных libtest, один ignored A3 и четыре маркера `scripts/check_ci.py`. По [TESTS](TESTS.md) 17 переносимых A1/P1 и четыре UI-теста отфильтрованы в двух EXE; 58 проверок Linux обязательны. На Windows проверить A2 без записи, три Win32 paths, S2/S3, CLI, E1, P2/P3 и K2. Для обычного и распакованного CLI нужен `P2 EXE paths passed: Unicode, junction, long`, для ZIP ещё и `Packaged K2 passed: …`.
 3. **Проверить артефакты.** `preview` на Ubuntu ждёт обе ОС. Сверить SHA всех заданий, скачать ранний и итоговый `preview-<SHA>-<attempt>` через MCP. Проверить побайтовое совпадение ZIP, комплект, SHA-256 с `.sha256` и `report.txt`. A3 остаётся `SKIP: hardware`; интерактивные фокус, DPI, системный диалог, запуск GUI и внешний вид Windows 11 не проверены.
 
 ## Журнал
+
+28.12.2026 · По поручению владельца последовательно выполнены три задания: `pro` подготовил ручной выпуск, `main` — README и снимок, `pro` — каталог AGENTS и английскую документацию. Ведущий проверил скрипты и уточнил инкремент по Git-тегам, включая теги без GitHub Release. 47 Python-тестов, actionlint с ShellCheck, 50 локальных ссылок, упаковка README с привязкой к ревизии и проверка ресурсов прошли. Выбор CI и сверка файлов Release проверены на реальном прогоне №5 только чтением. Тег и Release не создавались. Ручной [выпуск](../docs/releasing.md) станет доступен после попадания workflow в `main`.
+
+28.12.2026 · [Push №5](https://github.com/beta-tank/launchy/actions/runs/52357265527) на `57d4ef67d5057c92ca394378f0c60e97973eef5e`. Три Ubuntu-задания начали работу одновременно. Linux: Rust 58/58, Python 31/31, 44 PNG. Кросс-сборка MSVC: 10 EXE комплекта тестов, два release EXE. [Windows Server 2025](https://github.com/beta-tank/launchy/actions/runs/52357265527/job/161946782427) 10.0.26100: 18:34:25–18:35:07 UTC, 42 с вместо 25:21; 23 passed, 0 failed, 1 ignored A3, ожидаемые 17 + 4 filtered. A2, S2, E1, P2, P3 и оба K2 прошли. [Ранний ZIP](https://github.com/beta-tank/launchy/actions/runs/52357265527/artifacts/18077076232) и итоговый совпали побайтово. Проверены пять файлов, 107 иконок, 16 DXBC и SHA-256 `0113CAE2343449939FDAC721F24B2B670C57C33D652A0053463428674E502BB6` по обоим `.sha256` и `report.txt`.
 
 28.12.2026 · Ревью CI: для автоматической установки закреплены xwin 0.10.0, SDK 10.0.26100 и CRT 14.44.17.14. На Windows лимит в пять минут на каждый из двух этапов проверок, при сбое сохраняются журналы. Артефакты имеют суффикс попытки. В `workflow_dispatch` добавлен `build_only`: по умолчанию выключен, при включении остаётся единственное задание Ubuntu с ранним ZIP. Проверены граф обоих режимов и выборка 23 имён из журнала №4; это сверка состава, новый W ещё не выполнялся.
 

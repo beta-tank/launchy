@@ -1,6 +1,8 @@
 """Assemble and check the Windows release ZIP on the Linux build host."""
 import hashlib
+import os
 from pathlib import Path
+import re
 import tempfile
 import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -39,6 +41,24 @@ def check_pe(name, binary, subsystem):
         raise ValueError(f"Incorrect x64 PE or subsystem: {name}")
 
 
+def packaged_readme():
+    # CI distributes a five-file ZIP. Keep its documentation and screenshot
+    # links tied to the tested commit even after the default branch advances.
+    text = (PROJECT / "README.md").read_text(encoding="utf-8")
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    revision = os.environ.get("GITHUB_SHA")
+    if repository and revision:
+        base = f"https://github.com/{repository}"
+
+        def absolute(match):
+            label, path = match.groups()
+            kind = "raw" if label.startswith("!") else "blob"
+            return f"{label}({base}/{kind}/{revision}/{path})"
+
+        text = re.sub(r"(!?\[[^\]\n]*\])\(((?:docs/|scripts/|AGENTS\.md)[^)\s]*)\)", absolute, text)
+    return text.encode("utf-8")
+
+
 def package():
     check_shaders()
     version = tomllib.loads((PROJECT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
@@ -48,7 +68,7 @@ def package():
     files = {
         "launchy.exe": (RELEASE / "launchy.exe").read_bytes(),
         "launchy-desktop.exe": (RELEASE / "launchy-desktop.exe").read_bytes(),
-        "README.md": (PROJECT / "README.md").read_bytes(),
+        "README.md": packaged_readme(),
         "LICENSE": (PROJECT / "LICENSE").read_bytes(),
         "THIRD-PARTY.txt": collect().encode("utf-8"),
     }
