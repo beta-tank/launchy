@@ -22,7 +22,7 @@ The following is illustrative test data, not a real installation or device:
         },
         {
           "id": "33333333-3333-4333-8333-333333333333",
-          "action": { "type": "SetPlayback", "endpoint_id": "example-output-id", "label": "Example speakers" },
+          "action": { "type": "SetPlayback", "endpoint_id": "example-output-id", "label": "Example speakers", "volume_percent": 35 },
           "origin": "Manual"
         }
       ],
@@ -40,3 +40,5 @@ The following is illustrative test data, not a real installation or device:
 ```
 
 IDs are unique UUIDs. Step arrays preserve execution order. Every Launch `StartApp` has a linked Shutdown step (`Auto` or `Edited`), or its ID appears in `suppressed`. Manual steps use `"Manual"`. `theme` is `Dark` or `Light`; `on_error` is `Continue` or `Stop`. Other actions are `CloseApp`, `Delay` with milliseconds, and `SetRecording` with an endpoint ID and label. `StartApp` supports `Skip` or `StartAnother`; its wait is `"None"`, `{ "Delay": milliseconds }`, or `{ "Window": milliseconds }`. Device IDs and application paths are machine-specific; use the GUI to choose them on the target computer.
+
+`SetPlayback` and `SetRecording` accept an optional `volume_percent` integer from 0 through 100. Omit it to keep the device's current volume. Existing profiles need no migration. Older builds reject unknown fields, so update both executables before saving a volume.

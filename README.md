@@ -12,7 +12,7 @@ Launchy prepares your **Windows 11 x64** desktop for a stream, a recording sessi
 
 - **Profiles:** create, rename, copy and delete profiles. Edit and reorder steps in a dark or light interface.
 - **Applications:** pick a local EXE, skip it if already running or start another instance. Wait for a window or a fixed delay before the next step.
-- **Audio:** choose default playback and recording devices independently for Launch and Shutdown.
+- **Audio:** choose default playback and recording devices independently for Launch and Shutdown. Optionally set each device's volume from 0 to 100%.
 - **Execution:** skip steps once, stop or continue on errors, and inspect each result. The GUI and CLI share profiles and allow one run at a time.
 
 In the **Live stream** example above, Launchy selects Headphones and USB Mic, opens OBS Studio, waits for its window, then pauses for two seconds. Chat is skipped this time. Shutdown can close OBS and chat and switch back to Speakers and Desk Mic. Review the close steps even when you skip an app at launch.

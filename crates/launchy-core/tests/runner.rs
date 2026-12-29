@@ -40,7 +40,7 @@ impl Audio for NoAudio {
     fn endpoints(&mut self, _: Flow) -> Result<Vec<Endpoint>, Failure> {
         unreachable!()
     }
-    fn set(&mut self, _: Flow, _: &str) -> Result<Change, Failure> {
+    fn set(&mut self, _: Flow, _: &str, _: Option<u8>) -> Result<Change, Failure> {
         unreachable!()
     }
 }

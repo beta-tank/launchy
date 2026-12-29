@@ -12,7 +12,7 @@ impl Audio for UnusedPort {
         panic!("unexpected audio enumeration");
     }
 
-    fn set(&mut self, _: Flow, _: &str) -> Result<Change, Failure> {
+    fn set(&mut self, _: Flow, _: &str, _: Option<u8>) -> Result<Change, Failure> {
         panic!("unexpected audio change");
     }
 }

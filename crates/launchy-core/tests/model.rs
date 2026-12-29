@@ -237,6 +237,7 @@ fn invalid_commands_are_atomic_and_timing_bounds_apply_in_both_directions() {
                 Action::SetPlayback {
                     endpoint_id: "output".into(),
                     label: "Speakers".into(),
+                    volume_percent: Some(0),
                 },
             )
             .unwrap();
@@ -246,6 +247,7 @@ fn invalid_commands_are_atomic_and_timing_bounds_apply_in_both_directions() {
                 Action::SetRecording {
                     endpoint_id: "input".into(),
                     label: "Микрофон".into(),
+                    volume_percent: Some(100),
                 },
             )
             .unwrap();
@@ -483,10 +485,12 @@ impl Generator {
             4 => Action::SetPlayback {
                 endpoint_id: "output".into(),
                 label: "Speakers".into(),
+                volume_percent: None,
             },
             5 => Action::SetRecording {
                 endpoint_id: "input".into(),
                 label: "Mic".into(),
+                volume_percent: Some(65),
             },
             _ => unreachable!(),
         }

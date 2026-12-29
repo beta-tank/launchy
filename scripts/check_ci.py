@@ -53,6 +53,7 @@ LINUX_TESTS = (
     *STORE_RUN_TESTS,
     *STORE_STORAGE_TESTS,
     # launchy-windows portable tests
+    "audio::switch::algorithm_tests::a1_applies_volume_after_selection_even_for_an_existing_default",
     "audio::switch::algorithm_tests::a1_propagates_listing_and_read_failures_before_writes",
     "audio::switch::algorithm_tests::a1_rejects_saved_id_in_other_flow_or_removed_from_active_list",
     "audio::switch::algorithm_tests::a1_reports_partial_when_second_role_fails",
@@ -99,7 +100,7 @@ WINDOWS_LIBTEST = {
     "run": (STORE_RUN_TESTS, (), 0),
     "storage": (STORE_STORAGE_TESTS + ("s2_long_directory_and_locked_destination",), (), 0),
     "cli": (CLI_TESTS, (), 0),
-    "launchy_windows": (WIN32_TESTS, (HARDWARE_TEST,), 17),  # A1 (8) and P1 (9)
+    "launchy_windows": (WIN32_TESTS, (HARDWARE_TEST,), 18),  # A1 (9) and P1 (9)
     "interaction": ((E1,), (), 4),
 }
 WINDOWS_PROBES = {
@@ -170,7 +171,7 @@ def check(log, windows, frames):
             raise ValueError(f"Only {len(passed_ids)} distinct tests passed")
         if ignored:
             raise ValueError(f"Skipped tests: {ignored}")
-        states = ["empty", "new", "steps", "waiting", "error", "editor", "close-app"]
+        states = ["empty", "new", "steps", "waiting", "error", "editor", "close-app", "audio"]
         expected = {
             f"{theme}-{size}-{state}.png"
             for theme in ("Dark", "Light")

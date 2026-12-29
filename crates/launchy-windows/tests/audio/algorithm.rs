@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use super::{Backend, Role, set_default};
+use super::{Backend, Role, set_device};
 use launchy_core::{Change, Code, Endpoint, Failure, Flow};
 
 const PLAYBACK: Flow = Flow::Playback;
@@ -18,6 +18,7 @@ enum Call {
     Read(Flow, Role, Result<Option<String>, Failure>),
     Prepare(Result<(), Failure>),
     Write(Role, &'static str, Result<(), Failure>),
+    Volume(&'static str, f32, Result<Change, Failure>),
 }
 
 struct Fake {
@@ -34,8 +35,12 @@ impl Fake {
     }
 
     fn set(&mut self, flow: Flow, id: &str) -> Result<Change, Failure> {
+        self.select(flow, id, None)
+    }
+
+    fn select(&mut self, flow: Flow, id: &str, volume: Option<u8>) -> Result<Change, Failure> {
         let mut waits = Vec::new();
-        let result = set_default(self, flow, id, |delay| waits.push(delay));
+        let result = set_device(self, flow, id, volume, |delay| waits.push(delay));
         self.waits.extend(waits);
         assert!(self.calls.is_empty(), "uncalled: {:?}", self.calls);
         result
@@ -76,6 +81,17 @@ impl Backend for Fake {
                 result
             }
             other => panic!("unexpected write of {role:?}: {other:?}"),
+        }
+    }
+
+    fn set_volume(&mut self, id: &str, scalar: f32) -> Result<Change, Failure> {
+        match self.calls.pop_front() {
+            Some(Call::Volume(expected_id, expected, result))
+                if expected_id == id && scalar == expected =>
+            {
+                result
+            }
+            other => panic!("unexpected volume of {id} at {scalar}: {other:?}"),
         }
     }
 }
@@ -142,7 +158,7 @@ fn a1_rejects_saved_id_in_other_flow_or_removed_from_active_list() {
     ]);
     assert_eq!(fake.endpoints(PLAYBACK).unwrap()[0].id, TARGET);
     assert_eq!(
-        set_default(&mut fake, RECORDING, TARGET, |_| unreachable!())
+        set_device(&mut fake, RECORDING, TARGET, Some(40), |_| unreachable!())
             .unwrap_err()
             .code,
         Code::DeviceUnavailable
@@ -151,6 +167,45 @@ fn a1_rejects_saved_id_in_other_flow_or_removed_from_active_list() {
         fake.set(PLAYBACK, TARGET).unwrap_err().code,
         Code::DeviceUnavailable
     );
+}
+
+#[test]
+fn a1_applies_volume_after_selection_even_for_an_existing_default() {
+    let denied = Failure::new(Code::AccessDenied, "Volume access denied.");
+    for (percent, scalar, result) in [
+        (0, 0.0, Ok(Change::Done)),
+        (100, 1.0, Ok(Change::AlreadySatisfied)),
+        (35, 0.35, Err(denied.clone())),
+    ] {
+        let mut fake = Fake::new([
+            list(RECORDING, &[OTHER, TARGET]),
+            read(RECORDING, CONSOLE, Some(TARGET)),
+            read(RECORDING, MULTIMEDIA, Some(TARGET)),
+            Call::Volume(TARGET, scalar, result.clone()),
+        ]);
+        assert_eq!(fake.select(RECORDING, TARGET, Some(percent)), result);
+    }
+
+    for result in [Ok(Change::AlreadySatisfied), Err(denied)] {
+        let mut fake = Fake::new([
+            list(PLAYBACK, &[OTHER, TARGET]),
+            read(PLAYBACK, CONSOLE, Some(OTHER)),
+            read(PLAYBACK, MULTIMEDIA, Some(TARGET)),
+            Call::Prepare(Ok(())),
+            Call::Write(CONSOLE, TARGET, Ok(())),
+            read(PLAYBACK, CONSOLE, Some(TARGET)),
+            read(PLAYBACK, MULTIMEDIA, Some(TARGET)),
+            Call::Volume(TARGET, 0.45, result.clone()),
+        ]);
+        let actual = fake.select(PLAYBACK, TARGET, Some(45));
+        if result.is_ok() {
+            assert_eq!(actual, Ok(Change::Done));
+        } else {
+            let error = actual.unwrap_err();
+            assert_eq!(error.code, Code::AudioPartial);
+            assert!(error.message.contains("Volume access denied"));
+        }
+    }
 }
 
 #[test]

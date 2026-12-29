@@ -60,6 +60,11 @@ struct Discovery {
     error: Option<String>,
 }
 
+struct DeviceDraft {
+    selected: Option<Endpoint>,
+    volume: Entity<InputState>,
+}
+
 pub(super) struct Editor {
     pub(super) id: Option<Uuid>,
     session: Uuid,
@@ -71,8 +76,8 @@ pub(super) struct Editor {
     window_timeout: Entity<InputState>,
     if_running: IfRunning,
     wait: WaitKind,
-    playback: Option<Endpoint>,
-    recording: Option<Endpoint>,
+    playback: DeviceDraft,
+    recording: DeviceDraft,
     discovery: Discovery,
     browsing: Option<Uuid>,
     browse_error: Option<String>,
@@ -94,6 +99,8 @@ impl Editor {
         let mut wait = WaitKind::None;
         let mut playback = None;
         let mut recording = None;
+        let mut playback_volume = None;
+        let mut recording_volume = None;
         let kind = match action {
             None => Kind::StartApp,
             Some(Action::StartApp {
@@ -124,14 +131,24 @@ impl Editor {
                 delay = ms;
                 Kind::Delay
             }
-            Some(Action::SetPlayback { endpoint_id, label }) => {
+            Some(Action::SetPlayback {
+                endpoint_id,
+                label,
+                volume_percent,
+            }) => {
+                playback_volume = volume_percent;
                 playback = Some(Endpoint {
                     id: endpoint_id,
                     label,
                 });
                 Kind::Playback
             }
-            Some(Action::SetRecording { endpoint_id, label }) => {
+            Some(Action::SetRecording {
+                endpoint_id,
+                label,
+                volume_percent,
+            }) => {
+                recording_volume = volume_percent;
                 recording = Some(Endpoint {
                     id: endpoint_id,
                     label,
@@ -150,6 +167,15 @@ impl Editor {
         let delay = input(delay.to_string(), "2000");
         let wait_delay = input(wait_delay.to_string(), "2000");
         let window_timeout = input(window_timeout.to_string(), "30000");
+        let mut device = |selected, percent: Option<u8>| DeviceDraft {
+            selected,
+            volume: input(
+                percent.map(|v| v.to_string()).unwrap_or_default(),
+                "Keep current volume",
+            ),
+        };
+        let playback = device(playback, playback_volume);
+        let recording = device(recording, recording_volume);
         let focus = cx.focus_handle();
         if kind.uses_path() {
             path.update(cx, |field, cx| field.focus(window, cx));
@@ -223,26 +249,37 @@ impl Editor {
             }),
             Kind::Playback | Kind::Recording => {
                 let flow = self.kind.flow().expect("audio step has a direction");
-                let Endpoint { id, label } = self
-                    .device(flow)
+                let device = self.device(flow);
+                let Endpoint { id, label } = device
+                    .selected
                     .as_ref()
                     .ok_or("Choose an audio device.")?
                     .clone();
+                let value = device.volume.read(cx).value();
+                let volume_percent =
+                    match value.trim() {
+                        "" => None,
+                        text => Some(text.parse::<u8>().ok().filter(|v| *v <= 100).ok_or(
+                            "Enter a whole number from 0 to 100 or leave the volume blank.",
+                        )?),
+                    };
                 Ok(match flow {
                     Flow::Playback => Action::SetPlayback {
                         endpoint_id: id,
                         label,
+                        volume_percent,
                     },
                     Flow::Recording => Action::SetRecording {
                         endpoint_id: id,
                         label,
+                        volume_percent,
                     },
                 })
             }
         }
     }
 
-    fn device(&self, flow: Flow) -> &Option<Endpoint> {
+    fn device(&self, flow: Flow) -> &DeviceDraft {
         match flow {
             Flow::Playback => &self.playback,
             Flow::Recording => &self.recording,
@@ -466,6 +503,16 @@ impl Studio {
                 let flow = editor.kind.flow().expect("audio step has a direction");
                 content = content
                     .child(render_device_selection(editor, flow, cx))
+                    .child(
+                        buttons().child("Device volume (0–100%)").child(
+                            Input::new(&editor.device(flow).volume)
+                                .id("editor-volume")
+                                .accessibility_id("editor-volume")
+                                .aria_label("Device volume in percent, optional")
+                                .flex_1()
+                                .min_w_0(),
+                        ),
+                    )
                     .child(render_discovery(editor, cx));
             }
         }
@@ -483,7 +530,7 @@ fn validate_browsed_path(path: PathBuf) -> Result<String, String> {
 }
 
 fn render_device_selection(editor: &Editor, flow: Flow, cx: &Context<Studio>) -> AnyElement {
-    let (text, unavailable) = match editor.device(flow) {
+    let (text, unavailable) = match &editor.device(flow).selected {
         Some(device) => {
             let label = if device.label.trim().is_empty() {
                 "Unnamed device"
@@ -711,7 +758,7 @@ fn render_discovery(editor: &Editor, cx: &Context<Studio>) -> Div {
         None
     };
     let chosen_path = editor.path.read(cx).value();
-    let chosen = flow.and_then(|flow| editor.device(flow).as_ref());
+    let chosen = flow.and_then(|flow| editor.device(flow).selected.as_ref());
     column()
         .child(
             buttons().child(div().flex_1().child(title)).child(
@@ -767,8 +814,8 @@ fn render_discovery(editor: &Editor, cx: &Context<Studio>) -> Div {
                 }
                 match flow {
                     None => editor.set_path(item.id.clone(), window, cx),
-                    Some(Flow::Playback) => editor.playback = Some(item.clone()),
-                    Some(Flow::Recording) => editor.recording = Some(item.clone()),
+                    Some(Flow::Playback) => editor.playback.selected = Some(item.clone()),
+                    Some(Flow::Recording) => editor.recording.selected = Some(item.clone()),
                 }
                 this.error = None;
                 cx.notify();

@@ -147,7 +147,19 @@ fn execute(action: &Action, ports: &mut Ports<'_>) -> Result<Change, Failure> {
             ports.clock.sleep(duration(*ms));
             Ok(Change::Done)
         }
-        Action::SetPlayback { endpoint_id, .. } => ports.audio.set(Flow::Playback, endpoint_id),
-        Action::SetRecording { endpoint_id, .. } => ports.audio.set(Flow::Recording, endpoint_id),
+        Action::SetPlayback {
+            endpoint_id,
+            volume_percent,
+            ..
+        } => ports
+            .audio
+            .set(Flow::Playback, endpoint_id, *volume_percent),
+        Action::SetRecording {
+            endpoint_id,
+            volume_percent,
+            ..
+        } => ports
+            .audio
+            .set(Flow::Recording, endpoint_id, *volume_percent),
     }
 }

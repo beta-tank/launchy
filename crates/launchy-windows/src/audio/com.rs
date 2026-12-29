@@ -13,8 +13,8 @@ use windows::{
         },
         Media::Audio::{
             AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING, DEVICE_STATE_ACTIVE,
-            EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture,
-            eRender,
+            EDataFlow, ERole, Endpoints::IAudioEndpointVolume, IMMDevice, IMMDeviceEnumerator,
+            MMDeviceEnumerator, eCapture, eRender,
         },
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -22,10 +22,10 @@ use windows::{
             StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
         },
     },
-    core::{HRESULT, PWSTR},
+    core::{HRESULT, HSTRING, PWSTR},
 };
 
-use super::switch::{Backend, Role, set_default};
+use super::switch::{Backend, Role, set_device};
 
 mod policy;
 use policy::{Policy, native_role};
@@ -39,8 +39,14 @@ impl Audio for WindowsAudio {
         Ok(ComAudio::open()?.list(flow)?)
     }
 
-    fn set(&mut self, flow: Flow, id: &str) -> Result<Change, Failure> {
-        set_default(&mut ComAudio::open()?, flow, id, std::thread::sleep)
+    fn set(&mut self, flow: Flow, id: &str, volume_percent: Option<u8>) -> Result<Change, Failure> {
+        set_device(
+            &mut ComAudio::open()?,
+            flow,
+            id,
+            volume_percent,
+            std::thread::sleep,
+        )
     }
 }
 
@@ -150,6 +156,30 @@ impl Backend for ComAudio {
             .expect("prepare_write must succeed first");
         Ok(check(Step::Write, policy.set_default(role, id))?)
     }
+
+    fn set_volume(&mut self, id: &str, target: f32) -> Result<Change, Failure> {
+        // SAFETY: the ID matched an active endpoint and HSTRING keeps it terminated for the call.
+        let device = check(Step::Volume("Open the selected audio device"), unsafe {
+            self.enumerator.GetDevice(&HSTRING::from(id))
+        })?;
+        // SAFETY: the device is live in this apartment; IAudioEndpointVolume needs no parameters.
+        let volume: IAudioEndpointVolume =
+            check(Step::Volume("Open device volume controls"), unsafe {
+                device.Activate(CLSCTX_INPROC_SERVER, None)
+            })?;
+        // SAFETY: the interface stays alive in this apartment for both volume calls.
+        let current = check(Step::Volume("Read device volume"), unsafe {
+            volume.GetMasterVolumeLevelScalar()
+        })?;
+        if (current - target).abs() <= f32::EPSILON {
+            return Ok(Change::AlreadySatisfied);
+        }
+        // SAFETY: the profile validates 0–100%; the optional event context may be null.
+        check(Step::Volume("Set device volume"), unsafe {
+            volume.SetMasterVolumeLevelScalar(target, std::ptr::null())
+        })?;
+        Ok(Change::Done)
+    }
 }
 
 fn native_flow(flow: Flow) -> EDataFlow {
@@ -221,6 +251,7 @@ enum Step {
     Read(&'static str),
     ActivatePolicy,
     Write,
+    Volume(&'static str),
 }
 
 #[derive(Debug)]
@@ -249,7 +280,7 @@ impl ComFailure {
 impl From<ComFailure> for Failure {
     fn from(error: ComFailure) -> Self {
         let operation = match error.step {
-            Step::Read(operation) => operation,
+            Step::Read(operation) | Step::Volume(operation) => operation,
             Step::ActivatePolicy => "Activate the audio policy interface",
             Step::Write => "Set the default audio device",
         };
@@ -269,7 +300,11 @@ impl From<ComFailure> for Failure {
                     "Changing audio defaults is not supported by this Windows installation.",
                 )
             }
-            (Step::Write, NO_ENDPOINT | AUDCLNT_E_DEVICE_INVALIDATED) => (
+            (Step::Volume(_), E_NOINTERFACE | E_NOTIMPL | NOT_IMPLEMENTED | NOT_SUPPORTED) => (
+                Code::Unsupported,
+                "This device does not support volume control. Leave the volume field empty or choose another device.",
+            ),
+            (Step::Write | Step::Volume(_), NO_ENDPOINT | AUDCLNT_E_DEVICE_INVALIDATED) => (
                 Code::DeviceUnavailable,
                 "Reconnect the selected device or choose another device.",
             ),

@@ -96,12 +96,27 @@ fn execute(
                             .unwrap_or_default()
                             .to_string()
                     };
+                    let device = |label: &str, volume: Option<u8>| {
+                        let label = printable(label);
+                        match volume {
+                            Some(value) => format!("{label} · {value}%"),
+                            None => label,
+                        }
+                    };
                     let (name, target) = match &step.action {
                         Action::StartApp { path, .. } => ("Start app", basename(path)),
                         Action::CloseApp { path } => ("Close app", basename(path)),
                         Action::Delay { ms } => ("Delay", format!("{ms} ms")),
-                        Action::SetPlayback { label, .. } => ("Set playback", printable(label)),
-                        Action::SetRecording { label, .. } => ("Set recording", printable(label)),
+                        Action::SetPlayback {
+                            label,
+                            volume_percent,
+                            ..
+                        } => ("Set playback", device(label, *volume_percent)),
+                        Action::SetRecording {
+                            label,
+                            volume_percent,
+                            ..
+                        } => ("Set recording", device(label, *volume_percent)),
                     };
                     out.push_str(&format!("  {}. {}  {name}: {target}\n", index + 1, step.id));
                 }
@@ -210,7 +225,8 @@ mod tests {
         fn endpoints(&mut self, _: Flow) -> Result<Vec<Endpoint>, Failure> {
             panic!("unexpected audio call")
         }
-        fn set(&mut self, _: Flow, _: &str) -> Result<Change, Failure> {
+        fn set(&mut self, _: Flow, _: &str, volume_percent: Option<u8>) -> Result<Change, Failure> {
+            assert_eq!(volume_percent, Some(40));
             self.calls += 1;
             Err(Failure::new(
                 Code::DeviceUnavailable,
@@ -252,6 +268,7 @@ mod tests {
                 Action::SetPlayback {
                     endpoint_id: "device".into(),
                     label: "Device".into(),
+                    volume_percent: Some(40),
                 },
             )
             .unwrap();

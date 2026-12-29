@@ -73,7 +73,7 @@ impl Audio for System {
             })
             .collect())
     }
-    fn set(&mut self, flow: Flow, id: &str) -> Result<Change, Failure> {
+    fn set(&mut self, flow: Flow, id: &str, _: Option<u8>) -> Result<Change, Failure> {
         self.record(format!("{flow:?} {id}"));
         if !self.endpoints(flow)?.iter().any(|e| e.id == id) {
             return Err(Failure::new(
@@ -94,14 +94,28 @@ pub fn live() -> Profile {
             label,
         } = system.endpoints(Flow::Playback).unwrap().remove(index);
         profile
-            .add(dir, Action::SetPlayback { endpoint_id, label })
+            .add(
+                dir,
+                Action::SetPlayback {
+                    endpoint_id,
+                    label,
+                    volume_percent: None,
+                },
+            )
             .unwrap();
         let Endpoint {
             id: endpoint_id,
             label,
         } = system.endpoints(Flow::Recording).unwrap().remove(index);
         profile
-            .add(dir, Action::SetRecording { endpoint_id, label })
+            .add(
+                dir,
+                Action::SetRecording {
+                    endpoint_id,
+                    label,
+                    volume_percent: None,
+                },
+            )
             .unwrap();
         if dir == Direction::Launch {
             for (i, path) in system.running().unwrap().into_iter().enumerate() {

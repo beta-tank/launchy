@@ -48,10 +48,14 @@ pub enum Action {
     SetPlayback {
         endpoint_id: String,
         label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume_percent: Option<u8>,
     },
     SetRecording {
         endpoint_id: String,
         label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume_percent: Option<u8>,
     },
 }
 

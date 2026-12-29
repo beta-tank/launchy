@@ -77,6 +77,12 @@ fn step_icon(action: &Action) -> Glyph {
 }
 
 fn description(action: &Action) -> (String, String) {
+    fn device(label: &str, volume: Option<u8>) -> String {
+        match volume {
+            Some(value) => format!("{label} · {value}%"),
+            None => label.into(),
+        }
+    }
     match action {
         Action::StartApp { path, wait, .. } => {
             let detail = match wait {
@@ -87,8 +93,19 @@ fn description(action: &Action) -> (String, String) {
             (format!("Open {}", app(path)), detail)
         }
         Action::CloseApp { path } => (format!("Close {}", app(path)), short(path, 40)),
-        Action::SetPlayback { label, .. } => ("Set playback device".into(), label.clone()),
-        Action::SetRecording { label, .. } => ("Set recording device".into(), label.clone()),
+        Action::SetPlayback {
+            label,
+            volume_percent,
+            ..
+        } => ("Set playback device".into(), device(label, *volume_percent)),
+        Action::SetRecording {
+            label,
+            volume_percent,
+            ..
+        } => (
+            "Set recording device".into(),
+            device(label, *volume_percent),
+        ),
         Action::Delay { ms } => ("Wait".into(), format!("{} seconds", *ms as f64 / 1000.)),
     }
 }

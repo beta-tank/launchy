@@ -51,8 +51,11 @@ impl Audio for Fake {
             })
             .collect())
     }
-    fn set(&mut self, flow: Flow, id: &str) -> Result<Change, Failure> {
-        self.record(format!("{flow:?} {id}"));
+    fn set(&mut self, flow: Flow, id: &str, volume: Option<u8>) -> Result<Change, Failure> {
+        self.record(match volume {
+            Some(value) => format!("{flow:?} {id} {value}%"),
+            None => format!("{flow:?} {id}"),
+        });
         Ok(Change::Done)
     }
 }
@@ -180,6 +183,7 @@ fn tabs_do_not_run_and_shutdown_is_independent(cx: &mut TestAppContext) {
         Action::SetPlayback {
             endpoint_id: "speakers".into(),
             label: "Speakers".into(),
+            volume_percent: None,
         },
     )
     .unwrap();
@@ -230,10 +234,20 @@ fn input(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
     cx.run_until_parked();
 }
 
-fn add_device(cx: &mut TestAppContext, window: AnyWindowHandle, kind: &str, device: &str) {
+fn add_device(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    kind: &str,
+    device: &str,
+    volume: Option<&str>,
+) {
     click(cx, window, "add-step");
     click(cx, window, kind);
     click(cx, window, &format!("editor-device-{device}"));
+    if let Some(value) = volume {
+        click(cx, window, "editor-volume");
+        input(cx, window, value);
+    }
     click(cx, window, "confirm");
 }
 
@@ -266,8 +280,8 @@ fn e1_live_stream_created_in_ui_matches_cli_and_engine_after_reopen(cx: &mut Tes
     input(cx, window, "Live stream");
     click(cx, window, "confirm");
 
-    add_device(cx, window, "editor-playback", "hp");
-    add_device(cx, window, "editor-recording", "usb");
+    add_device(cx, window, "editor-playback", "hp", Some("35"));
+    add_device(cx, window, "editor-recording", "usb", None);
     click(cx, window, "add-step");
     click(cx, window, r"editor-app-C:\Apps\OBS.exe");
     click(cx, window, "editor-wait-window");
@@ -279,15 +293,15 @@ fn e1_live_stream_created_in_ui_matches_cli_and_engine_after_reopen(cx: &mut Tes
     click(cx, window, r"editor-app-C:\Apps\Chat.exe");
     click(cx, window, "confirm");
     click(cx, window, "tab-shutdown");
-    add_device(cx, window, "editor-playback", "sp");
-    add_device(cx, window, "editor-recording", "desk");
+    add_device(cx, window, "editor-playback", "sp", None);
+    add_device(cx, window, "editor-recording", "desk", Some("0"));
 
     let profile = store.load().unwrap().profiles.remove(0);
     assert_eq!(profile.name, "Live stream");
     assert_eq!(profile.launch.len(), 5);
     assert_eq!(profile.shutdown.len(), 4);
     assert!(
-        matches!(&profile.launch[0].action, Action::SetPlayback { endpoint_id, .. } if endpoint_id == "hp")
+        matches!(&profile.launch[0].action, Action::SetPlayback { endpoint_id, volume_percent: Some(35), .. } if endpoint_id == "hp")
     );
     assert!(
         matches!(&profile.launch[1].action, Action::SetRecording { endpoint_id, .. } if endpoint_id == "usb")
@@ -316,6 +330,7 @@ fn e1_live_stream_created_in_ui_matches_cli_and_engine_after_reopen(cx: &mut Tes
         );
     }
     let launch_log = fake.log.lock().unwrap().clone();
+    assert_eq!(&launch_log[..2], ["Playback hp 35%", "Recording usb"]);
     let mut engine = Fake::default();
     let mut audio = engine.clone();
     let mut processes = engine.clone();
@@ -388,7 +403,7 @@ fn e1_live_stream_created_in_ui_matches_cli_and_engine_after_reopen(cx: &mut Tes
             "Launch",
             &profile.launch,
             &[
-                "Set playback: Headphones",
+                "Set playback: Headphones · 35%",
                 "Set recording: USB Mic",
                 "Start app: OBS.exe",
                 "Delay: 2000 ms",
@@ -402,7 +417,7 @@ fn e1_live_stream_created_in_ui_matches_cli_and_engine_after_reopen(cx: &mut Tes
                 "Close app: OBS.exe",
                 "Close app: Chat.exe",
                 "Set playback: Speakers",
-                "Set recording: Desk Mic",
+                "Set recording: Desk Mic · 0%",
             ][..],
         ),
     ] {
@@ -453,7 +468,7 @@ fn e1_live_stream_created_in_ui_matches_cli_and_engine_after_reopen(cx: &mut Tes
             r"close C:\Apps\OBS.exe",
             r"close C:\Apps\Chat.exe",
             "Playback sp",
-            "Recording desk"
+            "Recording desk 0%"
         ]
     );
 }
@@ -498,6 +513,10 @@ fn u3_editor_app_sources_waits_and_separate_device_lists(cx: &mut TestAppContext
     click(cx, window, "editor-playback");
     click(cx, window, "editor-device-hp");
     assert!(visible(cx, window, "Selected: Headphones"));
+    click(cx, window, "editor-volume");
+    input(cx, window, "101");
+    click(cx, window, "confirm");
+    assert_eq!(store.load().unwrap().profiles[0].launch.len(), 3);
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         w.click("editor-refresh", cx);
@@ -543,6 +562,40 @@ fn u3_editor_app_sources_waits_and_separate_device_lists(cx: &mut TestAppContext
     click(cx, window, "confirm");
     assert!(
         matches!(&store.load().unwrap().profiles[0].launch[3].action,
-        Action::SetRecording { endpoint_id, .. } if endpoint_id == "desk")
+        Action::SetRecording { endpoint_id, volume_percent: None, .. } if endpoint_id == "desk")
     );
+    let id = store.load().unwrap().profiles[0].launch[3].id;
+    let edit = |cx: &mut TestAppContext| {
+        click(cx, window, &format!("menu-{id}"));
+        click(cx, window, &format!("edit-{id}"));
+    };
+    edit(cx);
+    click(cx, window, "editor-volume");
+    input(cx, window, "100");
+    click(cx, window, "editor-refresh");
+    click(cx, window, "confirm");
+    edit(cx);
+    click(cx, window, "confirm");
+    assert!(matches!(
+        store.load().unwrap().profiles[0].launch[3].action,
+        Action::SetRecording {
+            volume_percent: Some(100),
+            ..
+        }
+    ));
+    edit(cx);
+    click(cx, window, "editor-volume");
+    cx.update_window(window, |_, w, cx| {
+        w.press("ctrl-a", cx);
+        w.press("backspace", cx);
+    })
+    .unwrap();
+    click(cx, window, "confirm");
+    assert!(matches!(
+        store.load().unwrap().profiles[0].launch[3].action,
+        Action::SetRecording {
+            volume_percent: None,
+            ..
+        }
+    ));
 }

@@ -281,9 +281,21 @@ fn validate_action(action: &Action) -> Result<(), Invalid> {
         }
         Action::CloseApp { path } => validate_path(path),
         Action::Delay { ms } => validate_delay(*ms),
-        Action::SetPlayback { endpoint_id, .. } | Action::SetRecording { endpoint_id, .. } => {
+        Action::SetPlayback {
+            endpoint_id,
+            volume_percent,
+            ..
+        }
+        | Action::SetRecording {
+            endpoint_id,
+            volume_percent,
+            ..
+        } => {
             if endpoint_id.trim().is_empty() {
                 return Err(Invalid("Choose an audio endpoint."));
+            }
+            if volume_percent.is_some_and(|value| value > 100) {
+                return Err(Invalid("Device volume must be between 0 and 100%."));
             }
             Ok(())
         }

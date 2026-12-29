@@ -298,7 +298,7 @@ impl Audio for UnusedAudio {
         unreachable!()
     }
 
-    fn set(&mut self, _: Flow, _: &str) -> Result<Change, Failure> {
+    fn set(&mut self, _: Flow, _: &str, _: Option<u8>) -> Result<Change, Failure> {
         unreachable!()
     }
 }

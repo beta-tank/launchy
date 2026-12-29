@@ -277,8 +277,15 @@ fn v1_studio_screens() {
                     let closing = capture(&mut cx, "close-app");
                     border_contrast("editor-close-app", &mut cx, closing.as_raw());
                     assert!(editor.as_raw() != closing.as_raw());
+                    click(&mut cx, "editor-playback");
+                    click(&mut cx, "editor-device-hp");
+                    capture(&mut cx, "audio");
                     cx.update_window(handle, |_, w, _| {
                         let save = w.find("confirm");
+                        let volume = w.find("editor-volume");
+                        assert!(
+                            volume.visible() && volume.bounds().bottom() <= save.bounds().top()
+                        );
                         assert!(save.visible() && save.bounds().bottom() <= px(height as f32));
                         assert!(w.find("cancel").bounds().right() <= save.bounds().left());
                     })

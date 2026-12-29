@@ -57,7 +57,7 @@ class CheckCiTests(unittest.TestCase):
             self.check_windows(windows_log().replace(summary(2), "", 1))
 
     def test_windows_filter_counts_must_be_exact(self):
-        for old, new in ((17, 16), (4, 0)):
+        for old, new in ((18, 17), (4, 0)):
             with self.subTest(old=old, new=new), self.assertRaisesRegex(
                 ValueError, "Unexpected Windows libtest summaries"
             ):
@@ -84,15 +84,15 @@ class CheckCiTests(unittest.TestCase):
         frames = Mock()
         frames.glob.return_value = [
             Mock(stat=Mock(return_value=Mock(st_size=1)))
-            for _ in range(44)
+            for _ in range(50)
         ]
         names = [
             f"{theme}-{size}-{state}.png"
             for theme in ("Dark", "Light")
             for size, states in (
-                ("1120x740-1", "empty new steps waiting error editor close-app skip"),
-                ("800x560-1", "empty new steps waiting error editor close-app"),
-                ("800x560-1.5", "empty new steps waiting error editor close-app"),
+                ("1120x740-1", "empty new steps waiting error editor close-app audio skip"),
+                ("800x560-1", "empty new steps waiting error editor close-app audio"),
+                ("800x560-1.5", "empty new steps waiting error editor close-app audio"),
             )
             for state in states.split()
         ]

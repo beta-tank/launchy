@@ -6,7 +6,13 @@ Microsoft references: [`IMMDeviceEnumerator`](https://learn.microsoft.com/en-us/
 
 The friendly name is a display label. The endpoint ID is an opaque string, and devices with the same name can have different IDs. The adapter compares the full ID exactly, with case sensitivity and no normalization or name matching. Before changing a default, it lists the active endpoints in the requested direction again. A missing ID produces `DeviceUnavailable`; the saved label stays in the profile until the device is explicitly replaced. Configure Shutdown devices separately. Apps that select their own device, use their own routing, or already have an open stream may ignore a system default change.
 
-## Write ABI
+## Device volume
+
+After verifying both defaults, Launchy applies the optional volume to the saved endpoint ID, even if both roles already matched. A blank field skips volume access entirely. Launchy reads the endpoint's master volume and, if needed, calls [`IAudioEndpointVolume::SetMasterVolumeLevelScalar`](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudioendpointvolume-setmastervolumelevelscalar) with the percentage divided by 100. Hardware may round to a supported level.
+
+This setting affects the whole device, including other apps using it. Launchy leaves the mute switch alone. If volume control fails after changing defaults, the step reports `AudioPartial` and the new defaults remain in place. Configure a separate Shutdown level to change the volume again.
+
+## Default device write ABI
 
 Microsoft does not support `IPolicyConfig` as a public API (see [windows-rs #1355](https://github.com/microsoft/windows-rs/issues/1355)). Launchy uses `windows` 0.62.2 for documented calls and basic COM types. For writes, [`policy.rs`](../crates/launchy-windows/src/audio/com/policy.rs) declares only the method it calls, under the exact IID.
 
@@ -29,7 +35,7 @@ The algorithm reads both ordinary roles, writes only those that differ (Console 
 
 ## Checks
 
-- **A1:** `cargo test --locked -p launchy-windows --lib a1_`. Eight portable tests use fake endpoints and verify the exact sequence of reads and writes, including no writes when both roles already match.
+- **A1:** `cargo test --locked -p launchy-windows --lib a1_`. Nine portable tests use fake endpoints to verify role selection, optional volume changes and partial failures.
 - **A2:** On Windows, run `cargo test --locked -p launchy-windows --lib a2_enumerates -- --nocapture`. Both directions must enumerate successfully (zero endpoints is valid), and the policy interface must activate. This probe makes no writes. Known service/RPC failures must map to `AudioService`; the test reports `A2 BLOCKED` and should be retried on Windows with the audio service available. Other probe errors report `A2 FAIL`. `cargo check --locked --target x86_64-pc-windows-msvc -p launchy-windows --all-targets` checks types only. See [Preview CI](../.github/workflows/ci.yml) and the run report for native A2 results.
 - **A3 — `SKIP: hardware`:** This ignored test is opt-in on a dedicated interactive Windows 11 x64 PC and must never run in CI. It requires at least two active playback and two active recording endpoints, with active defaults for all six direction/role pairs. When prompted, unplug or disable only the named playback device within 60 seconds, then reconnect or enable it within 60 seconds of the next prompt. The test checks all six defaults before and after operations, repeat behavior (`AlreadySatisfied`), the unavailable endpoint (`DeviceUnavailable`), and explicit Shutdown through the runner. Shutdown selects each direction's original Console endpoint for both ordinary roles. The test then attempts to restore all six original defaults individually, even if a panic unwinds. Restore them manually if the test is forcibly stopped or restoration fails. This checks system defaults on real hardware; check third-party app routing separately. See the [manual smoke test](smoke-windows.md) for interactive checks.
 

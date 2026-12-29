@@ -50,7 +50,8 @@ pub enum Change {
 
 pub trait Audio {
     fn endpoints(&mut self, flow: Flow) -> Result<Vec<Endpoint>, Failure>;
-    fn set(&mut self, flow: Flow, id: &str) -> Result<Change, Failure>;
+    /// Select the endpoint, optionally setting its master volume (0–100%).
+    fn set(&mut self, flow: Flow, id: &str, volume_percent: Option<u8>) -> Result<Change, Failure>;
 }
 
 pub trait Processes {

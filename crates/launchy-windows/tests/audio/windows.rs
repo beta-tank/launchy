@@ -144,7 +144,7 @@ fn a3_hardware_switch_repeat_unplug_and_explicit_shutdown() {
         let writes = Policy::test_write_calls();
         assert_eq!(
             audio
-                .set(Flow::Playback, &alternate_playback.id)
+                .set(Flow::Playback, &alternate_playback.id, None)
                 .unwrap_err()
                 .code,
             Code::DeviceUnavailable
@@ -223,7 +223,7 @@ fn apply(
         .filter(|previous| previous.as_deref() != Some(endpoint.id.as_str()))
         .count();
     let writes = Policy::test_write_calls();
-    let result = audio.set(FLOWS[index], &endpoint.id).unwrap();
+    let result = audio.set(FLOWS[index], &endpoint.id, None).unwrap();
     assert_eq!(Policy::test_write_calls() - writes, expected_writes);
     assert_same_defaults(
         &desired(before, index, endpoint),
@@ -262,10 +262,12 @@ fn shutdown(monitor: &ComAudio, playback: &Endpoint, recording: &Endpoint) {
             Action::SetPlayback {
                 endpoint_id: playback.id.clone(),
                 label: playback.label.clone(),
+                volume_percent: None,
             },
             Action::SetRecording {
                 endpoint_id: recording.id.clone(),
                 label: recording.label.clone(),
+                volume_percent: None,
             },
         ]
         .into_iter()

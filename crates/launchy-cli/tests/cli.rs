@@ -35,7 +35,7 @@ fn documented_example_identifies_targets_without_disclosing_paths_or_endpoint_id
         .unwrap();
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("App.exe") && text.contains("Example speakers"));
+    assert!(text.contains("App.exe") && text.contains("Example speakers · 35%"));
     assert!(!text.contains("example-output-id") && !text.contains("C:\\"));
 }
 

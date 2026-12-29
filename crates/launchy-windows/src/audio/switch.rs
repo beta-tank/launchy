@@ -27,9 +27,33 @@ pub(super) trait Backend {
     fn default_id(&mut self, flow: Flow, role: Role) -> Result<Option<String>, Failure>;
     fn prepare_write(&mut self) -> Result<(), Failure>;
     fn write_default(&mut self, role: Role, id: &str) -> Result<(), Failure>;
+    fn set_volume(&mut self, id: &str, scalar: f32) -> Result<Change, Failure>;
 }
 
-pub(super) fn set_default(
+pub(super) fn set_device(
+    backend: &mut impl Backend,
+    flow: Flow,
+    id: &str,
+    volume_percent: Option<u8>,
+    wait: impl FnMut(Duration),
+) -> Result<Change, Failure> {
+    let defaults = set_default(backend, flow, id, wait)?;
+    let Some(percent) = volume_percent else {
+        return Ok(defaults);
+    };
+    match backend.set_volume(id, f32::from(percent) / 100.0) {
+        Ok(Change::AlreadySatisfied) => Ok(defaults),
+        Err(error) if defaults == Change::Done => Err(Failure::new(
+            Code::AudioPartial,
+            format!(
+                "The default device changed, but setting its volume to {percent}% failed. {error}"
+            ),
+        )),
+        result => result,
+    }
+}
+
+fn set_default(
     backend: &mut impl Backend,
     flow: Flow,
     id: &str,

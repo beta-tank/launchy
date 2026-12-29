@@ -32,6 +32,7 @@ fn profile() -> Profile {
             Action::SetPlayback {
                 endpoint_id: "fake-playback-1".into(),
                 label: "Écouteurs".into(),
+                volume_percent: Some(35),
             },
         )
         .unwrap();
@@ -41,6 +42,7 @@ fn profile() -> Profile {
             Action::SetRecording {
                 endpoint_id: "fake-recording-1".into(),
                 label: "桌面麦克风".into(),
+                volume_percent: None,
             },
         )
         .unwrap();
@@ -76,6 +78,15 @@ fn missing_file_is_empty_and_version_one_round_trips() {
         assert_eq!(json["schema_version"], 1);
         assert_eq!(json["revision"], revision);
         assert_eq!(json["settings"]["theme"], format!("{theme:?}"));
+        assert_eq!(
+            json["profiles"][0]["launch"][3]["action"]["volume_percent"],
+            35
+        );
+        assert!(
+            json["profiles"][0]["shutdown"][2]["action"]
+                .get("volume_percent")
+                .is_none()
+        );
         assert_eq!(
             json["profiles"][0]["launch"][0]["action"]["type"],
             "StartApp"
@@ -125,6 +136,21 @@ fn damaged_future_and_invalid_documents_are_preserved() {
             json!(999),
         ),
         ("unknown theme", "/settings/theme", json!("Unknown")),
+        (
+            "excessive volume",
+            "/profiles/0/launch/3/action/volume_percent",
+            json!(101),
+        ),
+        (
+            "negative volume",
+            "/profiles/0/launch/3/action/volume_percent",
+            json!(-1),
+        ),
+        (
+            "fractional volume",
+            "/profiles/0/launch/3/action/volume_percent",
+            json!(1.5),
+        ),
         ("settings tuple", "/settings", json!(["Dark"])),
         (
             "step tuple",
