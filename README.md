@@ -59,7 +59,9 @@ Read `report.txt` for the exact revision and checks completed on CI. Switching p
 
 The `windows-x64-unverified-<commit>-<attempt>` artifact is available as soon as the Linux build finishes. Tests may still be running or may have failed. See [Publishing a Release](docs/releasing.md) for how a maintainer publishes a tested ZIP.
 
-Once the workflow is on the repository's default branch, choose **Actions → Launchy Preview → Run workflow** and enable **Build the unverified Windows ZIP only** for a one-off build. This uses one Linux runner and skips tests and Preview publication. Pushes to the configured branches and pull requests run the full workflow.
+Pushes to `main` and `dev`, and pull requests targeting any branch, trigger CI automatically. When a push and a same-repository PR share the same `main` or `dev` source commit, the second run skips builds and tests if the other run already passed full CI. If the push ran first, CI reuses its result for the source commit without testing the PR's trial merge.
+
+Once the workflow is on the repository's default branch, choose **Actions → Launchy Preview → Run workflow** to run CI manually for any branch. Enable **Build the unverified Windows ZIP only** for a one-off build that uses one Linux runner and skips tests and Preview publication.
 
 ### Local build in WSL2
 

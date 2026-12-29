@@ -2,7 +2,7 @@ name: Launchy Preview
 on:
   pull_request:
   push:
-    branches: [dev, agent/launchy-preview]
+    branches: [main, dev]
   workflow_dispatch:
     inputs:
       build_only:
@@ -12,15 +12,64 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: launchy-${{ github.ref }}-${{ inputs.build_only && 'build' || 'full' }}
-  cancel-in-progress: true
+  # Serialize a push and its same-repository PR by the source commit, not the PR merge SHA.
+  group: >-
+    launchy-${{ (github.event_name == 'push' ||
+    (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+    contains(fromJSON('["main","dev"]'), github.head_ref))) &&
+    format('auto-{0}-{1}', github.head_ref || github.ref_name, github.event.pull_request.head.sha || github.sha) ||
+    format('{0}-{1}', github.ref, inputs.build_only && 'build' || 'full') }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'workflow_dispatch' ||
+    (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository ||
+    !contains(fromJSON('["main","dev"]'), github.head_ref))) }}
 env:
   CARGO_BUILD_JOBS: 4
   CARGO_INCREMENTAL: '0'
   CARGO_TERM_COLOR: never
 jobs:
+  deduplicate:
+    name: Check for a matching push or PR run
+    if: >-
+      github.run_attempt == 1 && (github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["main","dev"]'), github.head_ref)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      duplicate: ${{ steps.check.outputs.duplicate }}
+    steps:
+      - id: check
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          OTHER_EVENT: ${{ github.event_name == 'push' && 'pull_request' || 'push' }}
+        shell: bash
+        run: |
+          runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch="$HEAD_BRANCH" -f head_sha="$HEAD_SHA" -f event="$OTHER_EVENT" -f status=success \
+            -F per_page=100 --paginate \
+            --jq '.workflow_runs[] | select((.head_repository.id | tostring) == env.GITHUB_REPOSITORY_ID)
+                  | [.id, .run_attempt, .html_url] | @tsv')
+          while IFS=$'\t' read -r run_id attempt url; do
+            [[ -n "$run_id" ]] || continue
+            preview=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs" \
+              --paginate --jq '.jobs[] | select(.name == "preview" and .conclusion == "success") | .id')
+            if [[ -n "$preview" ]]; then
+              printf 'Reusing successful CI for `%s`: [%s run](%s).\n' \
+                "$HEAD_SHA" "$OTHER_EVENT" "$url" >> "$GITHUB_STEP_SUMMARY"
+              echo 'duplicate=true' >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done <<< "$runs"
   build:
     name: Build Windows x64 ZIP (Linux)
+    needs: deduplicate
+    if: ${{ !cancelled() && !failure() && needs.deduplicate.outputs.duplicate != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     outputs:
@@ -56,7 +105,8 @@ jobs:
           compression-level: 0
   windows-tests:
     name: Compile Windows tests and run MSVC Clippy (Linux)
-    if: ${{ !inputs.build_only }}
+    needs: deduplicate
+    if: ${{ !cancelled() && !failure() && !inputs.build_only && needs.deduplicate.outputs.duplicate != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     outputs:
@@ -75,7 +125,8 @@ jobs:
           path: target/windows-tests/*
           if-no-files-found: error
   linux:
-    if: ${{ !inputs.build_only }}
+    needs: deduplicate
+    if: ${{ !cancelled() && !failure() && !inputs.build_only && needs.deduplicate.outputs.duplicate != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     steps:

@@ -9,8 +9,10 @@ must permit the workflow's `GITHUB_TOKEN` to create the tag.
 
 ## Release from `main`
 
-1. After merging, run **Actions → Launchy Preview → Run workflow** on `main`.
-   Leave `build_only` unchecked. Pushes to `main` do not start this CI today.
+1. After merging, use the automatic CI run for the push to `main`. If it
+   reused a PR run and did not produce a Preview, choose
+   **Actions → Launchy Preview → Run workflow** on `main` and leave
+   `build_only` unchecked.
 2. Wait for the full run to succeed. Copy the numeric run ID from the run
    URL (`…/actions/runs/123456789`).
 3. Open **Actions → Publish Release → Run workflow**, choose `main`, and enter
@@ -23,7 +25,7 @@ must permit the workflow's `GITHUB_TOKEN` to create the tag.
 The CI run must come from a push or manual dispatch in this repository on the
 same branch **and commit** as the release dispatch. If the branch advanced,
 select a new full run for the new commit. The latest attempt of the selected
-run must have completed successfully with all five CI jobs and its
+run must have completed successfully with all five build, test, and Preview jobs and its
 `preview-<commit SHA>-<attempt>` artifact still available. If a partial rerun
 was used, choose **Re-run all jobs** before dispatching the release.
 
