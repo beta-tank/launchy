@@ -1,0 +1,37 @@
+[package]
+name = "launchy-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "launchy-desktop"
+path = "src/main.rs"
+
+[features]
+visual-tests = []
+
+[[test]]
+name = "rendering"
+required-features = ["visual-tests"]
+
+[dependencies]
+launchy-core.workspace = true
+launchy-store.workspace = true
+gpui-kit.workspace = true
+async-channel = "2"
+
+[target.'cfg(windows)'.dependencies]
+launchy-windows.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+# The relocated E1 executable has no access to the Linux build host's SVG files.
+rust-embed = { version = "8", features = ["debug-embed"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
