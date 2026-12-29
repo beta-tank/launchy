@@ -4071,6 +4071,7 @@ name = "launchy-ui"
 version = "0.1.0-preview.1"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui-kit",
  "launchy-core",
  "launchy-store",

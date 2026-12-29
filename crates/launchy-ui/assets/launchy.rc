@@ -1,0 +1,3 @@
+// GPUI loads icon resource 1 for its window class.
+// The artwork uses the sidebar's ChevronUp glyph and dark theme colors.
+1 ICON "launchy.ico"
